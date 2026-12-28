@@ -80,7 +80,7 @@ function hero(root, off) {
   import('../fx/hero.js').then(async ({ Hero }) => {
     if (dead) return;
     scene = new Hero(canvas);
-    await scene.load(ROOM);
+    scene.still = still; await scene.load(ROOM);
     load.classList.add('done'); scene.set(still ? 0.5 : progress());
     if (still) { scene.shown = 0.5; scene.t0 = -1e6; }
   }).catch((e) => { console.error(e); load.classList.add('done'); box.classList.add('failed'); });

@@ -15,7 +15,7 @@ export class Hero {
     this.renderer.outputColorSpace = SRGBColorSpace;
     this.scene = new Scene(); this.camera = new PerspectiveCamera(42, 1, 0.05, 120);
     this.sizer = new ResizeObserver(() => this.resize()); this.sizer.observe(canvas);
-    this.onMouse = (e) => { if (e.pointerType === 'mouse') { this.mouse = [(e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1]; this.wake(); } };
+    this.onMouse = (e) => { if (e.pointerType === 'mouse') { this.mouse = [(e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1]; this.touched = performance.now(); this.wake(); } };
     addEventListener('pointermove', this.onMouse, { passive: true });
     this.frame = this.frame.bind(this); this.raf = 0;
   }
@@ -106,7 +106,7 @@ export class Hero {
     this.camera.aspect = w / h; this.wake();
   }
 
-  set(p) { this.p = p; this.wake(); }
+  set(p) { this.p = p; this.touched = performance.now(); this.wake(); }
   show(v) { this.visible = v; if (v) this.wake(); }
   wake() { if (!this.raf && this.visible && !this.dead) this.raf = requestAnimationFrame(this.frame); }
 
@@ -116,10 +116,11 @@ export class Hero {
     this.shown += (this.p - this.shown) * 0.12; if (Math.abs(this.p - this.shown) < 0.0004) this.shown = this.p;
     for (let k = 0; k < 2; k++) this.look[k] += (this.mouse[k] - this.look[k]) * 0.05;
     const intro = ss((now - this.t0) / 1500, 0, 1);
+    // The flat photos float a little, then settle when nobody is doing anything, so an open tab costs nothing.
+    this.drift = this.still ? 0 : 1 - ss(now - Math.max(this.touched ?? 0, this.t0), 7000, 9500);
     this.draw(this.shown, intro, now / 1000);
     const still = this.shown === this.p && intro >= 1 && Math.abs(this.mouse[0] - this.look[0]) + Math.abs(this.mouse[1] - this.look[1]) < 0.002;
-    // While the flat photos float they drift gently; once inside, drawing stops when nothing moves.
-    if (!still || this.shown < 0.3) this.wake();
+    if (!still || (this.shown < 0.3 && this.drift > 0)) this.wake();
   }
 
   draw(p, intro, time) {
@@ -129,11 +130,11 @@ export class Hero {
     ['d', 'a', 'b', 'c'].forEach((n, i) => {
       const t = ss(p, 0.05 + i * 0.045, 0.27 + i * 0.045), open = 1 - t;
       const g = hinges[n]; g.rotation[g.userData.axis] = g.userData.sign * HALF * open;
-      g.position.y = Math.sin(time * 0.9 + i * 1.7) * 0.05 * open + (1 - intro) * -(1.2 + i * 0.6);
+      g.position.y = Math.sin(time * 0.9 + i * 1.7) * 0.05 * open * this.drift + (1 - intro) * -(1.2 + i * 0.6);
     });
     hinges.ceiling.rotation.x = HALF * (1 - ss(p, 0.22, 0.42));
     // 2. Furniture appears as part of the photo, then rises out of it.
-    for (const f of this.furniture) { const o = ss(p, 0.36, 0.39); f.visible = o > 0.001; f.material.opacity = o; f.userData.uniforms.flat.value = 1 - ss(p, 0.41, 0.58); }
+    for (const f of this.furniture) { const o = ss(p, 0.36, 0.39); f.visible = o > 0.001; f.material.opacity = o; f.userData.uniforms.flat.value = this.still ? 0 : 1 - ss(p, 0.41, 0.58); }
     this.fade.value = 1 - ss(p, 0.385, 0.43);
     this.lineMaterial.opacity = lerp(0.9, 0, ss(p, 0.52, 0.66)) * intro; this.grid.material.opacity = 0.24 * (1 - inside) * intro;
     this.renderer.domElement.style.opacity = intro;
@@ -149,7 +150,7 @@ export class Hero {
     camera.fov = lerp(portrait ? 40 : 36, portrait ? 78 : 64, inside);
     // The headline sits on the left (below on phones): push the scene to the other side until we are inside.
     const away = 1 - ss(p, 0.42, 0.66), W = this.canvas.clientWidth, H = this.canvas.clientHeight;
-    camera.setViewOffset(W, H, portrait ? 0 : -W * 0.2 * away, portrait ? -H * 0.2 * away : -H * 0.02 * away, W, H); camera.updateProjectionMatrix();
+    camera.setViewOffset(W, H, portrait ? 0 : -W * 0.2 * away, portrait ? -H * (0.265 - 0.065 * ss(p, 0.04, 0.2)) * away : -H * 0.02 * away, W, H); camera.updateProjectionMatrix();
     this.renderer.render(this.scene, camera);
     this.onStep?.({ p, x: at.x / w, z: at.z / l, yaw: Math.atan2(to.x - at.x, -(to.z - at.z)), inside });
   }

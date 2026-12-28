@@ -33,6 +33,7 @@ export async function mount(root, { query }) {
         <div class="checks"><label class="check"><input type="checkbox" name="furnished" .checked=${f.furnished} />${t('Furnished')}</label><label class="check"><input type="checkbox" name="pets" .checked=${f.pets} />${t('Pets allowed')}</label></div>
       </form>
       <p class="count num" role="status">${t(list.length === 1 ? '{n} home' : '{n} homes', { n: list.length })}</p>
+      <h2 class="sr">${t('All homes')}</h2>
       ${list.length ? html`<div class="cards">${list.map((h, i) => homeCard(h, i))}</div>` : !all.length ? html`<div class="blank short"><h2>${t('No homes yet')}</h2><p>${t('No homes have been approved yet. Yours can be the first.')}</p><a class="btn" href="#/propose">${t('Propose a home')}</a></div>` : html`<div class="blank short"><h2>${t('No homes match these filters')}</h2><p>${t('Loosen a filter, or look at everything that is on the site.')}</p><button class="btn" @click=${clear}>${t('Show all homes')}</button></div>`}
       </div>`, root);
     stop(); stop = reveal(root);

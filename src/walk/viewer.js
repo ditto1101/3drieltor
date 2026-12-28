@@ -31,11 +31,9 @@ export class Walk {
     this.me = { x: 1, z: 1, yaw: 0, pitch: 0 };
     this.keys = new Set(); this.stick = [0, 0]; this.velocity = [0, 0]; this.route = [];
     this.mode = 'walk'; this.orbit = { yaw: 0.6, pitch: 0.85, dist: 9 }; this.blend = 0;
-    this.dirty = true; this.last = 0; this.alive = true;
+    this.last = 0; this.alive = true; this.raf = 0; this.frame = this.frame.bind(this);
     this.makeMarkers();
     this.listen();
-    this.frame = this.frame.bind(this);
-    this.raf = requestAnimationFrame(this.frame);
   }
 
   makeMarkers() {
@@ -198,7 +196,7 @@ export class Walk {
   lookAt(yaw) { this.turnTo = yaw; this.wake(); }
   setMode(mode) { if (mode === this.mode) return; this.mode = mode; this.ring.visible = false; this.canvas.style.cursor = 'grab'; if (calm()) this.blend = mode === 'above' ? 1 : 0; this.onMode?.(mode); this.wake(); }
   setStick(x, y) { this.stick = [x, y]; if (x || y) this.route = []; this.wake(); }
-  wake() { this.dirty = true; }
+  wake() { if (this.alive && !this.raf) this.raf = requestAnimationFrame(this.frame); }
 
   step(dt) {
     const me = this.me, k = this.keys;
@@ -249,15 +247,14 @@ export class Walk {
   }
 
   frame(now) {
-    if (!this.alive) return;
-    this.raf = requestAnimationFrame(this.frame);
+    this.raf = 0;
+    if (!this.alive || !this.room) return;
     const dt = Math.min(0.05, (now - this.last) / 1000 || 0.016); this.last = now;
-    if (!this.dirty || !this.room || document.hidden) return;
     const busy = this.step(dt);
     this.pose();
     this.renderer.render(this.scene, this.camera);
     this.report();
-    this.dirty = !!busy; // nothing moves: stop drawing, save the battery
+    if (busy) this.wake(); // nothing moves: stop completely, save the battery
   }
 
   report() {

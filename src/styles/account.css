@@ -1,0 +1,6 @@
+@import './landing.css';
+.account { min-height: 100svh; position: relative; overflow: clip; padding: 6.5rem var(--gut) 9rem; background: linear-gradient(var(--navy), #1b3c8f); display: flex; flex-direction: column; --s: .75 !important; --mx: 0;
+  .box { position: relative; z-index: 2; width: min(100%, 29rem); background: rgb(5 14 38 / .8); backdrop-filter: blur(16px); border: 1px solid var(--line-up); border-radius: 22px; padding: clamp(1.4rem, 4vw, 2.3rem); display: grid; gap: 1rem; margin-inline: auto; } h1 { font-size: 2.2rem; } h2 { font-size: 1.15rem; letter-spacing: -.01em; }
+  form { display: grid; gap: .5rem; } .btn { margin: .3rem 0; } .text { background: none; border: 0; padding: .3rem 0; font-weight: 600; text-decoration: underline; text-underline-offset: 4px; } .demo { border-top: 1px solid var(--line); padding-top: 1.1rem; display: grid; gap: .6rem; p { font-size: .95rem; } .btn { margin: 0; } }
+  .street { position: absolute; left: 0; bottom: 0; width: 100%; margin: 0; height: clamp(14rem, 30vw, 27rem); }
+}

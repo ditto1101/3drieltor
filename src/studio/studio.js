@@ -1,0 +1,262 @@
+// The room studio: photos in, corners marked, a walkable room out. Resolves with the room or null.
+import '../styles/studio.css';
+import { html, render, nothing, t, icon, metres, toast, confirmBox } from '../ui.js';
+import { solvePhoto, solvePanorama, wallProportion } from '../recon/views.js';
+import { openPhoto, focalFrom, lensMm } from './photo.js';
+import { Marker, drawRoom } from './marker.js';
+import { mountStage } from '../walk/stage.js';
+import { DEMO } from '../data/api.js';
+
+const WALLS = ['a', 'b', 'c', 'd'], small = matchMedia('(max-width: 700px), (pointer: coarse)');
+const START = [[0.12, 0.12], [0.88, 0.12], [0.88, 0.86], [0.12, 0.86]];
+const mean = (v) => (v.length ? v.reduce((a, b) => a + b, 0) / v.length : null);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+export function openStudio({ name = '', taken = [] } = {}) {
+  const S = { screen: 'setup', method: 'photos', height: 2.7, w: null, l: null, photos: {}, pano: null, wall: null, error: '', name, step: null, result: null, start: null, cover: null };
+  const box = Object.assign(document.createElement('dialog'), { className: 'studio' });
+  box.setAttribute('aria-label', t('Room studio')); document.body.append(box);
+  let marker, worker, stage, finish; const result = new Promise((r) => { finish = r; });
+
+  // ---- measuring ------------------------------------------------------------------------------
+  const proportion = (k) => { const p = S.photos[k]; return p && (p.marked || (S.screen === 'mark' && k === S.wall)) ? wallProportion({ corners: p.corners, aspect: p.aspect, focal: p.focal ?? p.exif }) : null; };
+  function measure() {
+    if (S.method === 'pano') {
+      if (!S.pano) return null;
+      const one = solvePanorama({ corners: S.pano.corners, cameraHeight: 1 }), k = S.height / one.dims.h;
+      const r = solvePanorama({ corners: S.pano.corners, cameraHeight: k });
+      return { ...r.dims, view: r.view, error: r.error };
+    }
+    const size = (...walls) => { const v = mean(walls.map(proportion).filter(Boolean)); return v && clamp(v * S.height, 0.8, 30); };
+    return { w: S.w ?? size('a', 'c'), l: S.l ?? size('b', 'd'), h: S.height };
+  }
+  function pose(k) {
+    const p = S.photos[k], m = measure(), dims = { w: m.w ?? m.l ?? 4, l: m.l ?? m.w ?? 4, h: m.h };
+    return { dims, ...solvePhoto({ wall: k, corners: p.corners, dims, aspect: p.aspect, focal: p.focal ?? p.exif }) };
+  }
+  // Fit: how far the marked corners are from where the measured room puts them.
+  const grade = (e) => (e < 0.006 ? 'good' : e < 0.018 ? 'fair' : 'poor');
+  const fitText = { good: () => t('The lines fit the room.'), fair: () => t('Close. Move the points until the white lines run along the edges of the room.'), poor: () => t('The lines do not fit yet. Check the corners, then the room size.') };
+  const valid = (m) => m && m.w >= 0.8 && m.l >= 0.8 && m.h >= 1.6 && m.w <= 30 && m.l <= 30 && m.h <= 12;
+
+  // ---- setup ----------------------------------------------------------------------------------
+  async function add(files, at) {
+    S.error = '';
+    const list = [...files].slice(0, S.method === 'pano' ? 1 : 4); let slot = at, first = null;
+    for (const f of list) {
+      try {
+        const p = await openPhoto(f, S.method === 'pano' ? (small.matches ? 4096 : 6144) : 2800);
+        if (S.method === 'pano') {
+          if (p.aspect < 1.9 || p.aspect > 2.1) throw new Error(t('A 360° photo is exactly twice as wide as it is tall. This one is not. Use the four-photo way instead.'));
+          S.pano = { canvas: p.canvas, corners: [0.14, 0.38, 0.62, 0.86].map((u) => ({ u, top: 0.34, bottom: 0.64 })), marked: false }; first = 'pano';
+        } else {
+          if (p.aspect > 1.9) throw new Error(t('This looks like a 360° photo. Switch to “One 360° photo” above.'));
+          slot ??= WALLS.find((w) => !S.photos[w]) ?? 'a';
+          S.photos[slot] = { canvas: p.canvas, aspect: p.aspect, exif: p.focal, focal: null, corners: START.map((c) => [...c]), marked: false };
+          first ??= slot; slot = undefined;
+        }
+      } catch (e) { S.error = e.message; }
+    }
+    if (first) mark(first); else draw();
+  }
+  async function sample() {
+    S.error = '';
+    try {
+      const spec = await fetch('demo/photos/photos.json').then((r) => r.json()); S.height = spec.height;
+      const get = async (f) => openPhoto(await fetch(`demo/photos/${f}`).then((r) => { if (!r.ok) throw new Error(); return r.blob(); }), 6144);
+      if (S.method === 'pano') { const p = await get('360.jpg'); S.pano = { canvas: p.canvas, corners: spec.pano.map(([u, top, bottom]) => ({ u, top, bottom })), marked: true }; } else {
+        S.w = S.l = null;
+        await Promise.all(WALLS.map(async (k) => { const p = await get(`${k}.jpg`); S.photos[k] = { canvas: p.canvas, aspect: p.aspect, exif: p.focal, focal: null, corners: spec.corners[k], marked: true }; }));
+      }
+    } catch { S.error = t('The sample photos did not load. Try again.'); }
+    draw();
+  }
+  const drop = (at) => ({ over: (e) => { e.preventDefault(); e.currentTarget.classList.add('over'); }, out: (e) => e.currentTarget.classList.remove('over'), drop: (e) => { e.preventDefault(); e.currentTarget.classList.remove('over'); add(e.dataTransfer.files, at); } });
+  const picker = (at, many) => html`<input type="file" accept="image/*" ?multiple=${many} @change=${(e) => { const f = [...e.target.files]; e.target.value = ''; if (f.length) add(f, at); }} />`;
+  const thumb = (k) => { const p = S.photos[k]; p.thumb ??= (() => { const c = document.createElement('canvas'), s = 480 / p.canvas.width; c.width = 480; c.height = Math.round(p.canvas.height * s); c.getContext('2d').drawImage(p.canvas, 0, 0, c.width, c.height); return c; })(); return p.thumb; };
+
+  function slot(k) {
+    const p = S.photos[k], d = drop(k), name = t('Wall {w}', { w: k.toUpperCase() });
+    if (!p) return html`<label class="slot empty" style="grid-area:${k}" @dragover=${d.over} @dragleave=${d.out} @drop=${d.drop}>${picker(k, false)}${icon('photo')}<b>${name}</b><span>${{ a: t('Any wall you like'), b: t('Turn right'), c: t('Turn right again'), d: t('And once more') }[k]}</span></label>`;
+    const g = p.marked ? grade(pose(k).error) : null;
+    return html`<div class="slot" style="grid-area:${k}" @dragover=${d.over} @dragleave=${d.out} @drop=${d.drop}>
+      <button class="pic" @click=${() => mark(k)} aria-label="${name}: ${t('adjust the corners')}">${thumb(k)}<svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><polygon points=${p.corners.map((c) => c.join()).join(' ')} vector-effect="non-scaling-stroke" /></svg></button>
+      <p><b>${name}</b><span class="fit" data-g=${g ?? 'none'}>${g ? { good: t('Fits'), fair: t('Nearly fits'), poor: t('Does not fit') }[g] : t('Mark the corners')}</span>
+        <button class="x" aria-label="${t('Remove the photo of wall {w}', { w: k.toUpperCase() })}" @click=${() => { delete S.photos[k]; draw(); }}>${icon('trash')}</button></p></div>`;
+  }
+  function size(key, label, m, note) {
+    const own = S[key] != null, v = m?.[key];
+    return html`<label class="size"><span>${label}</span><span class="with"><input inputmode="decimal" .value=${v ? v.toFixed(2) : ''} placeholder="—" @change=${(e) => { const n = parseFloat(e.target.value.replace(',', '.')); if (key === 'height') S.height = n >= 1.6 && n <= 12 ? n : S.height; else S[key] = n >= 0.8 && n <= 30 ? n : null; draw(); }} />${t('m')}</span><small>${note ?? (own ? t('Typed by you') : v ? t('Measured from the photos') : t('Appears after you mark a wall'))}</small></label>`;
+  }
+  function setup() {
+    const m = measure(), n = WALLS.filter((k) => S.photos[k]).length, open = WALLS.filter((k) => S.photos[k] && !S.photos[k].marked);
+    const ready = S.method === 'pano' ? S.pano?.marked && valid(m) : n && !open.length && valid(m);
+    const k = 118 / Math.max(m?.w ?? 4, m?.l ?? 4.6), pw = (m?.w ?? 4) * k, pl = (m?.l ?? 4.6) * k;
+    return html`
+      <div class="s-body setup">
+        <div class="side">
+          <h2>${t('Add photos of the room')}</h2>
+          <div class="seg-big" role="group" aria-label=${t('Kind of photos')}><button aria-pressed=${S.method === 'photos'} @click=${() => { S.method = 'photos'; S.error = ''; draw(); }}>${icon('photo')}${t('Four photos')}</button><button aria-pressed=${S.method === 'pano'} @click=${() => { S.method = 'pano'; S.error = ''; draw(); }}>${icon('pano')}${t('One 360° photo')}</button></div>
+          ${S.method === 'photos' ? html`<ul class="tips"><li>${t('Stand with your back to the opposite wall, so the whole wall fits in the picture.')}</li><li>${t('Use the wide lens (0.5×) if the corners do not fit.')}</li><li>${t('Turn on the lights and open the curtains.')}</li></ul>`
+          : html`<ul class="tips"><li>${t('Take it from the middle of the room with a 360° camera or a phone app that makes full spheres.')}</li><li>${t('The room is measured from this one photo.')}</li></ul>`}
+          <div class="sizes">${size('height', t('Ceiling height'), { height: S.height }, t('The only thing you need to measure'))}${S.method === 'photos' ? html`${size('w', t('Width, walls A and C'), m)}${size('l', t('Length, walls B and D'), m)}` : nothing}</div>
+          ${S.error ? html`<p class="note bad" role="alert">${icon('close')}<span>${S.error}</span></p>` : nothing}
+          ${S.method === 'photos' && n && n < 4 ? html`<p class="note">${icon('photo')}<span>${t('Walls without a photo will be painted in the average colour of the room.')}</span></p>` : nothing}
+        </div>
+        ${S.method === 'photos' ? html`<div class="net">${WALLS.map(slot)}
+          <div class="mid"><svg viewBox="-75 -75 150 150" role="img" aria-label=${t('Floor plan')}><rect x=${-pw / 2} y=${-pl / 2} width=${pw} height=${pl} /></svg><p class="num">${m?.w && m?.l ? `${metres(m.w)} × ${metres(m.l)} ${t('m')}` : t('Your room')}</p>
+            ${n < 4 ? html`<label class="btn small many">${picker(undefined, true)}${n ? t('Add more photos') : t('Choose photos')}</label>` : nothing}</div></div>`
+        : html`<div class="pano-slot">${S.pano ? html`<button class="pic" @click=${() => mark('pano')} aria-label=${t('adjust the corners')}>${panoThumb()}</button><p><b class="num">${valid(m) ? `${metres(m.w)} × ${metres(m.l)} × ${metres(m.h)} ${t('m')}` : t('Mark the corners')}</b><button class="btn ghost small" @click=${() => mark('pano')}>${t('Adjust the corners')}</button><label class="btn ghost small">${picker(undefined, false)}${t('Another photo')}</label></p>`
+          : html`<label class="slot empty" @dragover=${drop().over} @dragleave=${drop().out} @drop=${drop().drop}>${picker(undefined, false)}${icon('pano')}<b>${t('Choose a 360° photo')}</b><span>${t('or drop it here')}</span></label>`}</div>`}
+      </div>
+      <footer>${DEMO ? html`<button class="btn ghost" @click=${sample}>${t('Try with sample photos')}</button>` : nothing}<span class="grow"></span>
+        ${open.length ? html`<button class="btn" @click=${() => mark(open[0])}>${t('Mark wall {w}', { w: open[0].toUpperCase() })}</button>` : html`<button class="btn" ?disabled=${!ready} @click=${build}>${icon('cube')}${t('Build the room')}</button>`}</footer>`;
+  }
+  const panoThumb = () => { S.pano.thumb ??= (() => { const c = document.createElement('canvas'); c.width = 1400; c.height = 700; c.getContext('2d').drawImage(S.pano.canvas, 0, 0, 1400, 700); return c; })(); return S.pano.thumb; };
+
+  // ---- marking --------------------------------------------------------------------------------
+  function mark(k) { S.wall = k; S.screen = 'mark'; draw(); }
+  function marking() {
+    const k = S.wall, pano = k === 'pano', p = pano ? S.pano : S.photos[k];
+    const rest = pano ? [] : WALLS.filter((w) => w !== k && S.photos[w] && !S.photos[w].marked);
+    const done = () => { p.marked = true; if (rest.length) mark(rest[0]); else { S.screen = 'setup'; draw(); } };
+    return html`<div class="s-body mark">
+        <div class="head"><h2>${pano ? t('Drag the points onto the four corners of the room') : t('Drag the points onto the corners of wall {w}', { w: k.toUpperCase() })}</h2><p>${pano ? t('Each line is one corner of the room: top point at the ceiling, bottom point at the floor. Start with the left edge of any wall.') : t('Top points where the wall meets the ceiling, bottom points where it meets the floor. A corner may lie outside the picture.')}</p></div>
+        <div class="canvas-host ${pano ? 'wide' : ''}"><div></div></div>
+        <div class="under"><p class="fit-line" role="status"></p>
+          ${pano ? nothing : html`<label class="lens"><span>${t('Lens')}</span><input type="range" min="10" max="60" step="0.5" @input=${(e) => { p.focal = focalFrom(+e.target.value, p.aspect); marker.draw(); }} /><output class="num"></output><button class="text" type="button" @click=${() => { p.focal = null; marker.draw(); }}>${t('Automatic')}</button></label>`}</div>
+      </div>
+      <footer><button class="btn ghost" @click=${() => { S.screen = 'setup'; draw(); }}>${icon('back')}${t('All photos')}</button><span class="grow"></span><button class="btn" @click=${done}>${icon('check')}${rest.length ? t('Next: wall {w}', { w: rest[0].toUpperCase() }) : t('Done')}</button></footer>`;
+  }
+  function startMarker() {
+    const host = box.querySelector('.canvas-host > div'), k = S.wall, line = box.querySelector('.fit-line');
+    const say = (g, extra) => { line.dataset.g = g; line.textContent = [fitText[g](), extra].filter(Boolean).join(' '); };
+    if (k === 'pano') {
+      const p = S.pano, pts = p.corners.flatMap((c, i) => [{ x: c.u, y: c.top, pair: i * 2 + 1, label: t('Corner {n}, ceiling', { n: i + 1 }) }, { x: c.u, y: c.bottom, pair: i * 2, label: t('Corner {n}, floor', { n: i + 1 }) }]);
+      pts.forEach((q) => { q.x = ((q.x % 1) + 1) % 1; });
+      marker = new Marker(host, { canvas: p.canvas, points: pts, padX: 0, padY: 0, onChange: () => { p.corners = [0, 1, 2, 3].map((i) => ({ u: pts[i * 2].x, top: pts[i * 2].y, bottom: pts[i * 2 + 1].y })); p.thumb = null; }, draw: (c, px) => {
+        // The order is left to right, wherever the first wall begins.
+        const sorted = unwrap(p.corners); let m = null; try { m = { ...measureAs(sorted) }; } catch { /* points on top of each other */ }
+        c.lineWidth = 1.5; c.strokeStyle = 'rgba(255,255,255,.65)'; for (const q of p.corners) { c.beginPath(); c.moveTo(...px([q.u, q.top])); c.lineTo(...px([q.u, q.bottom])); c.stroke(); }
+        if (valid(m)) { drawRoom(c, m.view, m, px, { color: 'rgba(5,14,38,.55)', width: 5 }); drawRoom(c, m.view, m, px, { width: 2 }); say(grade(m.error * 0.4), `${metres(m.w)} × ${metres(m.l)} × ${metres(m.h)} ${t('m')}`); } else say('poor');
+      } });
+      return;
+    }
+    const p = S.photos[k], pts = p.corners.map(([x, y], i) => ({ x, y, label: [t('Top left corner'), t('Top right corner'), t('Bottom right corner'), t('Bottom left corner')][i] }));
+    const range = box.querySelector('.lens input'), out = box.querySelector('.lens output');
+    marker = new Marker(host, { canvas: p.canvas, points: pts, onChange: () => { p.corners = pts.map((q) => [q.x, q.y]); }, draw: (c, px) => {
+      const s = pose(k), ok = s.dims.w && convex(p.corners);
+      c.fillStyle = 'rgba(47,91,208,.2)'; c.beginPath(); p.corners.forEach((q, i) => (i ? c.lineTo(...px(q)) : c.moveTo(...px(q)))); c.closePath(); c.fill();
+      if (ok) { drawRoom(c, s.view, s.dims, px, { color: 'rgba(5,14,38,.55)', width: 5 }); drawRoom(c, s.view, s.dims, px, { width: 2 }); say(grade(s.error)); } else { line.dataset.g = 'poor'; line.textContent = t('The points are crossed. Put each one on its own corner.'); }
+      const mm = lensMm(p.focal ?? p.exif ?? s.focal, p.aspect); range.value = mm; out.textContent = `${Math.round(mm)} mm${p.focal ? '' : p.exif ? `, ${t('from the photo')}` : `, ${t('estimated')}`}`;
+    } });
+  }
+  const measureAs = (corners) => { const keep = S.pano.corners; S.pano.corners = corners; try { return measure(); } finally { S.pano.corners = keep; } };
+
+  // ---- building -------------------------------------------------------------------------------
+  const STEPS = ['model', 'depth', 'surfaces', 'furniture', 'packing'];
+  async function build() {
+    const m = measure(), dims = { w: m.w, l: m.l, h: m.h };
+    if (S.method === 'pano') S.pano.corners = unwrap(S.pano.corners);
+    const shots = S.method === 'pano' ? [{ canvas: S.pano.canvas, view: measure().view }] : WALLS.filter((k) => S.photos[k]).map((k) => ({ canvas: S.photos[k].canvas, view: pose(k).view }));
+    S.screen = 'build'; S.step = { step: 'model', part: 0 }; S.error = ''; draw();
+    const send = await Promise.all(shots.map(async ({ canvas, view }) => ({ bitmap: await createImageBitmap(canvas), view: JSON.parse(JSON.stringify(view)) })));
+    worker?.terminate(); worker = new Worker(new URL('../recon/worker.js', import.meta.url), { type: 'module' });
+    const fail = (why) => { console.error(why); worker?.terminate(); worker = null; S.screen = 'setup'; S.error = t('The room could not be built on this device. Close other tabs and try again, or use smaller photos.'); draw(); };
+    worker.onerror = (e) => fail(e.message);
+    worker.onmessage = ({ data }) => {
+      if (data.error) return fail(data.error);
+      if (data.step) { S.step = data; drawStep(); return; }
+      const { glb, extras, plain } = data.done; worker.terminate(); worker = null;
+      S.result = { blob: new Blob([glb], { type: 'model/gltf-binary' }), extras, plain, dims: extras.dims }; S.start = S.cover = null; S.screen = 'result'; draw();
+    };
+    worker.postMessage({ shots: send, dims, furniture: true }, send.map((s) => s.bitmap));
+  }
+  const cancel = () => { worker?.terminate(); worker = null; S.screen = 'setup'; draw(); };
+  function building() {
+    const names = { model: t('Getting the depth model'), depth: t('Measuring depth in the photos'), surfaces: t('Painting walls, floor and ceiling'), furniture: t('Putting furniture in place'), packing: t('Packing the room') };
+    const pic = (i) => (S.method === 'pano' ? html`<i style="background-image:url(${S.panoUrl ??= panoThumb().toDataURL('image/jpeg', 0.7)});background-size:400% 100%;background-position:${(i / 3) * 100}% 0"></i>` : S.photos[WALLS[i]] ? html`<i style="background-image:url(${S.photos[WALLS[i]].url ??= thumb(WALLS[i]).toDataURL('image/jpeg', 0.7)})"></i>` : html`<i></i>`);
+    return html`<div class="s-body building"><div class="fold" aria-hidden="true"><div>${[0, 1, 2, 3].map(pic)}</div></div>
+      <div><h2>${t('Building your room')}</h2><p class="muted">${t('Everything happens on this device. The photos are not sent anywhere yet.')}</p>
+      <ol class="steps">${STEPS.map((s) => html`<li data-step=${s}><span>${names[s]}</span><em class="num"></em></li>`)}</ol></div></div>
+      <footer><button class="btn ghost" @click=${cancel}>${t('Stop')}</button></footer>`;
+  }
+  function drawStep() {
+    const { step, part, size } = S.step, at = STEPS.indexOf(step);
+    for (const li of box.querySelectorAll('.steps li')) { const i = STEPS.indexOf(li.dataset.step); li.dataset.s = i < at ? 'done' : i === at ? 'now' : ''; li.querySelector('em').textContent = i === at && part ? `${Math.round(part * 100)}%${size ? ` ${t('of {n} MB', { n: Math.round(size / 1e6) })}` : ''}` : ''; }
+    box.querySelector('.fold')?.style.setProperty('--f', Math.min(1, (at + (part || 0)) / STEPS.length + 0.12).toFixed(3));
+  }
+
+  // ---- result ---------------------------------------------------------------------------------
+  function done() {
+    const r = S.result;
+    const keep = async () => {
+      if (S.name.trim().length < 2) { S.nameError = t('Name every room, for example Living room.'); draw(); box.querySelector('[name=room]').focus(); return; }
+      if (!S.cover) await shoot(false);
+      const photos = await Promise.all((S.method === 'pano' ? [S.pano.canvas] : WALLS.filter((k) => S.photos[k]).map((k) => S.photos[k].canvas)).map(shrink));
+      close({ name: S.name.trim(), method: S.method === 'pano' ? 'panorama' : 'photos', glb: r.blob, dims: r.dims, coverage: r.extras.coverage, start: S.start, cover: S.cover, photos });
+    };
+    return html`<div class="s-body result"><div class="host"></div>
+      <div class="side"><h2>${t('Walk around and check it')}</h2>
+        ${r.plain ? html`<p class="note">${icon('cube')}<span>${t('The depth model could not run here, so this room has walls but no separate furniture. You can keep it or try again later on another device.')}</span></p>` : nothing}
+        <p class="muted num">${metres(r.dims.w)} × ${metres(r.dims.l)} × ${metres(r.dims.h)} ${t('m')}, ${t('{n}% seen in photos', { n: Math.round(r.extras.coverage * 100) })}</p>
+        <label class="field ${S.nameError ? 'bad' : ''}"><span>${t('Name of the room')}</span><input name="room" maxlength="40" list="room-names" .value=${S.name} @input=${(e) => { S.name = e.target.value; S.nameError = ''; }} placeholder=${t('Living room')} /><datalist id="room-names">${['Living room', 'Bedroom', 'Kitchen', 'Children’s room', 'Hall', 'Bathroom'].map((n) => t(n)).filter((n) => !taken.includes(n)).map((n) => html`<option value=${n}></option>`)}</datalist><small class="err">${S.nameError ?? ''}</small></label>
+        <div class="two"><button class="btn ghost small" @click=${() => { S.start = here(); toast(t('Visitors will start here.')); draw(); }}>${icon('start')}${t('Start here')}</button><button class="btn ghost small" @click=${() => shoot(true)}>${icon('photo')}${t('Take the cover picture')}</button></div>
+        <figure class="shot">${S.coverUrl ? html`<img src=${S.coverUrl} alt=${t('Cover picture')} />` : nothing}</figure>
+      </div></div>
+      <footer><button class="btn ghost" @click=${() => { S.screen = 'setup'; draw(); }}>${icon('back')}${t('Change the photos')}</button><span class="grow"></span><button class="btn" @click=${keep}>${icon('check')}${t('Keep this room')}</button></footer>`;
+  }
+  const here = () => { const p = stage.walk.where; return { x: p.x, z: p.z, yaw: p.yaw }; };
+  async function shoot(loud) {
+    S.cover = await stage.walk.cover(); S.start ??= here(); if (S.coverUrl) URL.revokeObjectURL(S.coverUrl); S.coverUrl = URL.createObjectURL(S.cover.color);
+    if (loud) toast(t('Cover picture taken.')); if (S.screen === 'result') draw();
+  }
+
+  // ---- shell ----------------------------------------------------------------------------------
+  let shown = null;
+  function draw() {
+    const fresh = shown !== S.screen + S.wall; shown = S.screen + S.wall;
+    if (fresh) { marker?.destroy(); marker = null; if (S.screen !== 'result') { stage?.destroy(); stage = null; } render(nothing, box); }
+    const at = { setup: 0, mark: 0, build: 1, result: 2 }[S.screen];
+    render(html`<header><p class="crumbs">${[t('Photos'), t('Build'), t('Check')].map((n, i) => html`<span aria-current=${i === at ? 'step' : nothing}>${n}</span>`)}</p><button class="btn ghost small square" aria-label=${t('Close')} @click=${ask}>${icon('close')}</button></header>
+      ${{ setup, mark: marking, build: building, result: done }[S.screen]()}`, box);
+    if (!fresh) return;
+    if (S.screen === 'mark') startMarker();
+    if (S.screen === 'build') drawStep();
+    if (S.screen === 'result') {
+      stage = mountStage(box.querySelector('.host'), { rooms: [{ name: S.name || t('Your room'), blob: S.result.blob, dims: S.result.dims, start: S.start }], wide: false, onReady: () => { if (S.start) return; const w = stage.walk; w.stand(w.bestView()); shoot(false); } });
+    }
+    box.querySelector('h2')?.setAttribute('tabindex', '-1'); box.querySelector('h2')?.focus({ preventScroll: true }); box.scrollTop = 0;
+  }
+  async function ask() {
+    if ((Object.keys(S.photos).length || S.pano) && !(await confirmBox({ title: t('Close the studio?'), text: t('The photos and corners of this room will be lost.'), yes: t('Close'), no: t('Keep working') }))) return;
+    close(null);
+  }
+  function close(value) {
+    marker?.destroy(); worker?.terminate(); stage?.destroy(); if (S.coverUrl) URL.revokeObjectURL(S.coverUrl);
+    box.close(); box.remove(); document.documentElement.style.overflow = ''; finish(value);
+  }
+  box.addEventListener('cancel', (e) => { e.preventDefault(); ask(); });
+  document.documentElement.style.overflow = 'hidden'; box.showModal(); draw();
+  return result;
+}
+
+// Corners left to right starting from the one marked first: later ones may cross the seam of the picture.
+export function unwrap(corners) {
+  const first = corners[0], turn = (u) => (((u - first.u) % 1) + 1) % 1;
+  return [first, ...corners.slice(1).sort((a, b) => turn(a.u) - turn(b.u))].map((c) => ({ ...c }));
+}
+export function convex(p) {
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const [a, b, c] = [p[i], p[(i + 1) % 4], p[(i + 2) % 4]], z = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+    if (Math.abs(z) < 1e-5 || (sign && Math.sign(z) !== sign)) return false;
+    sign = Math.sign(z);
+  }
+  return sign > 0;
+}
+async function shrink(canvas) {
+  const k = Math.min(1, (canvas.width > canvas.height * 1.9 ? 2400 : 1600) / canvas.width), c = Object.assign(document.createElement('canvas'), { width: Math.round(canvas.width * k), height: Math.round(canvas.height * k) });
+  const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(canvas, 0, 0, c.width, c.height);
+  return new Promise((r) => c.toBlob(r, 'image/jpeg', 0.82));
+}

@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><canvas tabindex="0" style="width:900px;height:600px"></canvas>
+<script type="module">
+import { Walk, loadRoom } from '/src/walk/viewer.js';
+const w = new Walk(document.querySelector('canvas'));
+const b64 = (b) => new Promise((r) => { const f = new FileReader(); f.onload = () => r(f.result.split(',')[1]); f.readAsDataURL(b); });
+window.cover = async (model, start, size) => { w.setRoom(await loadRoom('/' + model), start); w.blend = 0; const c = await w.cover(...(size ?? [])); return [await b64(c.color), await b64(c.depth)]; };
+window.ready = true;
+</script>

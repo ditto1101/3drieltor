@@ -1,0 +1,314 @@
+{
+ "users": [
+  {
+   "id": "demo-owner",
+   "demo": "owner",
+   "name": "Demo owner",
+   "email": "owner@demo",
+   "role": "user"
+  },
+  {
+   "id": "demo-admin",
+   "demo": "admin",
+   "name": "Demo administrator",
+   "email": "admin@demo",
+   "role": "admin"
+  },
+  {
+   "id": "demo-renter",
+   "demo": "renter",
+   "name": "Demo renter",
+   "email": "renter@demo",
+   "role": "user"
+  }
+ ],
+ "homes": [
+  {
+   "title": "Garden room with a working fireplace",
+   "city": "Samarkand",
+   "district": "Registan quarter",
+   "price": 380,
+   "bedrooms": 1,
+   "area": 41,
+   "floor": 1,
+   "floors": 2,
+   "furnished": true,
+   "pets": true,
+   "coverOf": "lythwood_room",
+   "about": "A quiet ground-floor room that opens onto a garden. Two single beds, two armchairs by the fireplace, a full wall of wardrobes and a private bathroom next to the desk.\n\nWalk to the window to see how close the armchairs are to the coffee table: the distances are real.",
+   "rooms": [
+    {
+     "name": "Bedroom and sitting area",
+     "model": "demo/lythwood_room.glb",
+     "dims": {
+      "w": 5.006,
+      "l": 5.816,
+      "h": 3.029
+     },
+     "coverage": 0.588,
+     "method": "panorama",
+     "photos": [],
+     "start": {
+      "x": 1.75,
+      "z": 4.1,
+      "yaw": 0.42
+     }
+    }
+   ],
+   "id": "sample1",
+   "sample": true,
+   "cover": "demo/lythwood_room.jpg",
+   "coverDepth": "demo/lythwood_room-depth.jpg",
+   "phone": "+998 00 000 00 00",
+   "ownerId": "demo-owner",
+   "ownerName": "Demo owner",
+   "status": "approved",
+   "reason": null,
+   "createdAt": 1797811200000,
+   "updatedAt": 1797811200000,
+   "approvedAt": 1798416000000
+  },
+  {
+   "title": "City studio with a king-size bed and a desk",
+   "city": "Tashkent",
+   "district": "Mirabad",
+   "price": 520,
+   "bedrooms": 0,
+   "area": 24,
+   "floor": 6,
+   "floors": 12,
+   "furnished": true,
+   "pets": false,
+   "coverOf": "hotel_room",
+   "about": "Everything in one compact room: king-size bed, a long desk under the television, an armchair by the window and blackout curtains. The bathroom is behind the glass door.",
+   "rooms": [
+    {
+     "name": "Studio",
+     "model": "demo/hotel_room.glb",
+     "dims": {
+      "w": 3.3,
+      "l": 2.883,
+      "h": 2.8
+     },
+     "coverage": 0.607,
+     "method": "panorama",
+     "photos": [],
+     "start": {
+      "x": 1.75,
+      "z": 2.2,
+      "yaw": -0.75
+     }
+    }
+   ],
+   "id": "sample2",
+   "sample": true,
+   "cover": "demo/hotel_room.jpg",
+   "coverDepth": "demo/hotel_room-depth.jpg",
+   "phone": "+998 00 000 00 00",
+   "ownerId": "demo-owner",
+   "ownerName": "Demo owner",
+   "status": "approved",
+   "reason": null,
+   "createdAt": 1797897600000,
+   "updatedAt": 1797897600000,
+   "approvedAt": 1798329600000
+  },
+  {
+   "title": "White loft with a kitchen island",
+   "city": "Tashkent",
+   "district": "Yunusabad",
+   "price": 890,
+   "bedrooms": 1,
+   "area": 58,
+   "floor": 3,
+   "floors": 4,
+   "furnished": true,
+   "pets": true,
+   "coverOf": "brown_photostudio_04",
+   "about": "One long room of 44 square metres with windows along the whole side. Bed at one end, white-brick kitchen with an island at the other, a sofa in between.",
+   "rooms": [
+    {
+     "name": "Loft",
+     "model": "demo/brown_photostudio_04.glb",
+     "dims": {
+      "w": 4.907,
+      "l": 8.947,
+      "h": 3.035
+     },
+     "coverage": 0.678,
+     "method": "panorama",
+     "photos": [],
+     "start": {
+      "x": 2.3,
+      "z": 5.6,
+      "yaw": 0.18
+     }
+    }
+   ],
+   "id": "sample3",
+   "sample": true,
+   "cover": "demo/brown_photostudio_04.jpg",
+   "coverDepth": "demo/brown_photostudio_04-depth.jpg",
+   "phone": "+998 00 000 00 00",
+   "ownerId": "demo-owner",
+   "ownerName": "Demo owner",
+   "status": "approved",
+   "reason": null,
+   "createdAt": 1797984000000,
+   "updatedAt": 1797984000000,
+   "approvedAt": 1798243200000
+  },
+  {
+   "title": "Renovated two-room flat with balconies",
+   "city": "Tashkent",
+   "district": "Chilanzar",
+   "price": 460,
+   "bedrooms": 2,
+   "area": 52,
+   "floor": 7,
+   "floors": 9,
+   "furnished": false,
+   "pets": false,
+   "coverOf": "small_empty_room_1",
+   "about": "Both rooms were finished this year and have never been lived in. Each one has its own balcony door, air conditioning and plenty of sockets. Unfurnished: use the measurements to check that your furniture fits.",
+   "rooms": [
+    {
+     "name": "Larger room",
+     "model": "demo/small_empty_room_1.glb",
+     "dims": {
+      "w": 3.184,
+      "l": 4.15,
+      "h": 2.527
+     },
+     "coverage": 0.673,
+     "method": "panorama",
+     "photos": [],
+     "start": {
+      "x": 1.6,
+      "z": 3.4,
+      "yaw": -0.25
+     }
+    },
+    {
+     "name": "Smaller room",
+     "model": "demo/small_empty_room_4.glb",
+     "dims": {
+      "w": 2.839,
+      "l": 4.733,
+      "h": 2.545
+     },
+     "coverage": 0.993,
+     "method": "panorama",
+     "photos": [],
+     "start": {
+      "x": 1.4,
+      "z": 3.9,
+      "yaw": 0.1
+     }
+    }
+   ],
+   "id": "sample4",
+   "sample": true,
+   "cover": "demo/small_empty_room_1.jpg",
+   "coverDepth": "demo/small_empty_room_1-depth.jpg",
+   "phone": "+998 00 000 00 00",
+   "ownerId": "demo-owner",
+   "ownerName": "Demo owner",
+   "status": "approved",
+   "reason": null,
+   "createdAt": 1798070400000,
+   "updatedAt": 1798070400000,
+   "approvedAt": 1798156800000
+  },
+  {
+   "title": "Bright salon with tall curtained windows",
+   "city": "Bukhara",
+   "district": "Old town",
+   "price": 640,
+   "bedrooms": 1,
+   "area": 74,
+   "floor": 2,
+   "floors": 2,
+   "furnished": true,
+   "pets": false,
+   "coverOf": "brown_photostudio_05",
+   "about": "A wide panelled room with two tall windows and morning sun across the floor. Two sofas face each other from opposite walls. The hall behind it leads to the bedroom and kitchen.",
+   "rooms": [
+    {
+     "name": "Salon",
+     "model": "demo/brown_photostudio_05.glb",
+     "dims": {
+      "w": 7.446,
+      "l": 5.057,
+      "h": 2.879
+     },
+     "coverage": 0.559,
+     "method": "panorama",
+     "photos": [],
+     "start": {
+      "x": 3.2,
+      "z": 3.6,
+      "yaw": 0.75
+     }
+    }
+   ],
+   "id": "sample5",
+   "sample": true,
+   "cover": "demo/brown_photostudio_05.jpg",
+   "coverDepth": "demo/brown_photostudio_05-depth.jpg",
+   "phone": "+998 00 000 00 00",
+   "ownerId": "demo-owner",
+   "ownerName": "Demo owner",
+   "status": "approved",
+   "reason": null,
+   "createdAt": 1798156800000,
+   "updatedAt": 1798156800000,
+   "approvedAt": 1798070400000
+  },
+  {
+   "title": "Empty living room, ready for your furniture",
+   "city": "Fergana",
+   "district": "Al-Fergani",
+   "price": 300,
+   "bedrooms": 2,
+   "area": 68,
+   "floor": 1,
+   "floors": 2,
+   "furnished": false,
+   "pets": true,
+   "status": "pending",
+   "coverOf": "lebombo",
+   "about": "A square living room with a large window onto the yard and a half-open kitchen behind the wooden counter. Two bedrooms upstairs are not photographed yet.",
+   "rooms": [
+    {
+     "name": "Living room",
+     "model": "demo/lebombo.glb",
+     "dims": {
+      "w": 5.011,
+      "l": 4.891,
+      "h": 3.167
+     },
+     "coverage": 0.825,
+     "method": "panorama",
+     "photos": [],
+     "start": {
+      "x": 1.3,
+      "z": 3.2,
+      "yaw": 0.6
+     }
+    }
+   ],
+   "id": "sample6",
+   "sample": true,
+   "cover": "demo/lebombo.jpg",
+   "coverDepth": "demo/lebombo-depth.jpg",
+   "phone": "+998 00 000 00 00",
+   "ownerId": "demo-owner",
+   "ownerName": "Demo owner",
+   "reason": null,
+   "createdAt": 1798243200000,
+   "updatedAt": 1798243200000,
+   "approvedAt": null
+  }
+ ]
+}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { solvePhoto, solvePanorama, perspectiveView, panoramaView } from '../src/recon/views.js';
+import { solvePhoto, solvePanorama, perspectiveView, panoramaView, wallProportion } from '../src/recon/views.js';
 import { wallCorners, WALLS } from '../src/recon/room.js';
 
 const dims = { w: 4.2, l: 5.6, h: 2.7 };
@@ -48,4 +48,15 @@ test('a 360 photo measures the room and places the camera', () => {
   const r = solvePanorama({ corners, cameraHeight: 1.5 });
   near(r.dims.w, dims.w, 0.01, 'w'); near(r.dims.l, dims.l, 0.01, 'l'); near(r.dims.h, dims.h, 0.01, 'h');
   near(r.view.pos[0], 1.7, 0.01, 'x'); near(r.view.pos[2], 3.3, 0.01, 'z'); near(r.view.yaw, 0.6, 0.01, 'yaw');
+});
+
+test('reads the proportions of a wall from its corners', () => {
+  const out = [0, 0, 0];
+  for (const wall of WALLS) for (const focal of [0.41, 0.7]) {
+    const truth = perspectiveView({ ...cams[wall], yaw: cams[wall].yaw + 0.25, pitch: -0.2, focal, aspect: 4 / 3 });
+    const corners = wallCorners(wall, dims).map((p) => { truth.project(...p, out); return [out[0], out[1]]; });
+    const real = (wall === 'a' || wall === 'c' ? dims.w : dims.l) / dims.h;
+    near(wallProportion({ corners, aspect: 4 / 3, focal }), real, 0.01, `${wall} known lens`);
+    near(wallProportion({ corners, aspect: 4 / 3 }), real, 0.02, `${wall} unknown lens`);
+  }
 });

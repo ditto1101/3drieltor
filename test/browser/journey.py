@@ -1,0 +1,99 @@
+"""The whole journey in a real browser: propose, send back, correct, approve, see it, walk in it.
+
+python3 test/browser/journey.py <site url> [--server admin@mail password] [--webkit] [--phone] [--shots DIR]
+Needs Python Playwright. Demo mode uses the demo accounts; --server creates its own owner and renter.
+"""
+import argparse, asyncio, sys, time
+from playwright.async_api import async_playwright
+
+a = argparse.ArgumentParser(); a.add_argument('url'); a.add_argument('--server', nargs=2); a.add_argument('--webkit', action='store_true'); a.add_argument('--phone', action='store_true'); a.add_argument('--shots'); a.add_argument('--no-model', action='store_true')
+o = a.parse_args(); BASE = o.url.rstrip('/') + '/'; bad = []; n = 0; stamp = str(int(time.time()))
+
+async def main():
+    async with async_playwright() as p:
+        b = await (p.webkit.launch() if o.webkit else p.chromium.launch(args=['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--enable-unsafe-webgpu']))
+        size = {'width': 390, 'height': 844} if o.phone else {'width': 1440, 'height': 860}
+        ctx = await b.new_context(viewport=size, locale='en-US', has_touch=o.phone, is_mobile=o.phone and not o.webkit); pg = await ctx.new_page(); pg.set_default_timeout(15000)
+        noise = ('Lit is in dev', 'GPU stall', 'responded with a status of 4') + (('ERR_FAILED', 'depth on', 'net::', 'Failed to fetch') if o.no_model else ())
+        pg.on('console', lambda m: bad.append(f'console {m.type}: {m.text[:300]}') if m.type in ('error', 'warning') and not any(x in m.text for x in noise) else None)
+        pg.on('pageerror', lambda e: bad.append(f'page error: {str(e)[:300]}'))
+        if o.no_model: await ctx.route('**/huggingface.co/**', lambda r: r.abort())
+        async def shot(name):
+            if o.shots: await pg.screenshot(path=f'{o.shots}/{name}.png')
+        def ok(cond, what):
+            global n; n += 1; print(('ok   ' if cond else 'FAIL ') + what); cond or bad.append(what)
+        async def go(path, wait=None):
+            await pg.goto(BASE + '?lang=en#' + path); await pg.wait_for_selector(wait or '#main .view *')
+        async def leave():
+            if o.phone: await pg.click('.burger')
+            await pg.click('text=Sign out'); await pg.wait_for_selector('text=You are signed out.')
+        async def enter(role):
+            await go('/sign-in', '.account form')
+            if not o.server: await pg.click(f'text=Enter as {"an administrator" if role == "admin" else "an owner" if role == "owner" else "a renter"}')
+            elif role == 'admin': await pg.fill('[name=email]', o.server[0]); await pg.fill('[name=password]', o.server[1]); await pg.click('form .btn')
+            elif role in known: await pg.fill('[name=email]', f'{role}{stamp}@example.com'); await pg.fill('[name=password]', 'long enough 1'); await pg.click('form .btn')
+            else:
+                known.add(role); await pg.click('form .text'); await pg.fill('[name=name]', f'Test {role}'); await pg.fill('[name=email]', f'{role}{stamp}@example.com'); await pg.fill('[name=password]', 'long enough 1'); await pg.click('form .btn')
+            await pg.wait_for_selector('.account', state='detached')
+        known = set(); title = f'Test flat {stamp}'
+
+        await go('/propose'); await pg.wait_for_selector('.account'); ok('next=/propose' in pg.url, 'a guest is asked to sign in before proposing')
+        await enter('owner'); await go('/propose', '.propose')
+        await pg.click('text=Send for review'); ok(await pg.locator('.err:not(:empty)').count() >= 8, 'an empty form names every missing detail'); await shot('form-errors')
+        await pg.click('text=Build the first room'); await pg.click('text=Try with sample photos') if not o.server else None
+        if o.server:
+            for k in 'abcd': await pg.set_input_files(f'.slot[style*="grid-area:{k}"] input', f'public/demo/photos/{k}.jpg'); await pg.wait_for_selector('.mark'); await pg.click('.studio footer .btn.ghost')
+            ok(await pg.locator('.slot .pic').count() == 4, 'four photos from disk are in their places')
+            # Put every corner where it belongs, by keyboard-free dragging.
+            import json; spec = json.load(open('public/demo/photos/photos.json')); await pg.fill('.size input >> nth=0', str(spec['height'])); await pg.keyboard.press('Tab')
+            await pg.click('.studio footer .btn:last-child')
+            for k in 'abcd':
+                await pg.wait_for_selector(f'h2:has-text("wall {k.upper()}")'); await pg.wait_for_timeout(250)
+                box = await pg.locator('.marker').bounding_box(); sc = box['width'] / 1.52
+                for i, (x, y) in enumerate(spec['corners'][k]):
+                    kb = await pg.locator('.knob').nth(i).bounding_box(); await pg.mouse.move(kb['x'] + kb['width'] / 2, kb['y'] + kb['height'] / 2); await pg.mouse.down()
+                    await pg.mouse.move(box['x'] + (x + .26) * sc, box['y'] + (y + .25) * sc * .75, steps=5); await pg.mouse.up()
+                await pg.wait_for_timeout(120); await shot(f'mark-{k}'); await pg.click('.studio footer .btn:last-child')
+        await pg.wait_for_selector('.setup .fit'); fits = await pg.locator('.fit').all_inner_texts(); ok(fits.count('Fits') == 4, f'all four walls fit: {fits}')
+        await shot('studio'); t = time.time(); await pg.click('text=Build the room'); await pg.wait_for_selector('.studio .result, .studio .note.bad', timeout=100000)
+        ok(await pg.locator('.studio .result').count() == 1, f'the room is built ({time.time() - t:.0f} s)')
+        ok((await pg.locator('.result .note').count() == 1) == o.no_model, 'the studio is honest about missing furniture' if o.no_model else 'furniture was found by the depth model')
+        await pg.wait_for_selector('.shot img'); await shot('result'); await pg.click('text=Keep this room'); ok(await pg.locator('.field.bad [name=room]').count() == 1, 'a room needs a name')
+        await pg.fill('[name=room]', 'Living room'); await pg.click('text=Keep this room'); await pg.wait_for_selector('.room-cards li .pic img'); await pg.wait_for_selector('.add button:not([disabled])')
+        await pg.reload(); await pg.wait_for_selector('.room-cards li .pic img'); ok(True, 'the draft survives a reload')
+        for k, v in dict(title=title, district='Test quarter', price='410', area='54', bedrooms='2', floor='3', floors='5', about='Two rooms, a kitchen and a balcony. Close to the metro and the park.', phone='+998 90 123 45 67').items(): await pg.fill(f'[name={k}]', v)
+        await pg.select_option('[name=city]', 'Tashkent'); await shot('form'); await pg.click('text=Send for review'); await pg.wait_for_selector(f'.home-rows li:has-text("{title}")')
+        row = pg.locator(f'.home-rows li:has-text("{title}")'); ok('Waiting for review' in await row.inner_text(), 'the owner sees it waiting'); await shot('mine')
+        link = (await row.locator('a:has-text("View")').get_attribute('href'))[1:]
+        await leave(); await go('/homes', '.card, .blank'); ok(await pg.locator(f'text={title}').count() == 0, 'visitors do not see it before approval')
+        await go(link, '.blank h1'); ok('not on the site' in await pg.inner_text('.blank'), 'its address is closed to visitors too')
+
+        await enter('admin'); await go('/desk', '.desk'); await pg.click(f'.queue button:has-text("{title}")'); await pg.wait_for_selector('.case .poster.gone, .case .poster[hidden]', state='attached'); await pg.wait_for_timeout(600)
+        ok(await pg.locator('.orig img').count() == 4, 'the administrator can compare with the original photos'); await shot('desk')
+        await pg.click('text=Send back with a reason'); await pg.click('.verdict .btn.danger'); await pg.wait_for_selector('.verdict .err:not(:empty)'); ok(True, 'sending back needs a reason')
+        await pg.fill('[name=reason]', 'Please add the name of the metro station.'); await pg.click('.verdict .btn.danger'); await pg.wait_for_selector('text=Sent back to the owner.'); await leave()
+        await enter('owner'); await go('/mine', '.home-rows'); ok('metro station' in await row.inner_text(), 'the owner reads the reason')
+        await row.locator('text=Edit').click(); await pg.wait_for_selector('.propose'); await pg.fill('[name=about]', 'Two rooms, a kitchen and a balcony. Three minutes from Chilanzar metro station.'); await pg.click('text=Save and send for review'); await pg.wait_for_selector('.home-rows'); await leave()
+        await enter('admin'); await go('/desk', '.desk'); await pg.click(f'.queue button:has-text("{title}")'); await pg.click('.verdict .btn:has-text("Approve")'); await pg.wait_for_selector('text=Approved. The home is on the site.'); await leave()
+
+        await go('/homes', '.card'); ok(await pg.locator(f'.card:has-text("{title}")').count() == 1, 'after approval everyone sees it'); await shot('homes')
+        await pg.click(f'.card:has-text("{title}")'); await pg.wait_for_selector('.stage-3d .poster.gone, .stage-3d .poster[hidden]', state='attached'); await pg.wait_for_timeout(2600)
+        spot = lambda: pg.get_attribute('.spot', 'data-at'); s0 = await spot(); await shot('home')
+        view = await pg.locator('.scene').bounding_box(); cx, cy = view['x'] + view['width'] / 2, view['y'] + view['height'] / 2
+        if o.phone:
+            await pg.touchscreen.tap(cx, view['y'] + view['height'] * .72); await pg.wait_for_timeout(1500); ok(await spot() != s0, f'a tap on the floor walks there: {s0} -> {await spot()}')
+            st = await pg.locator('.stick').bounding_box(); ok(st is not None, 'phones get a joystick')
+        else:
+            await pg.focus('.scene'); await pg.keyboard.down('KeyE'); await pg.wait_for_timeout(700); await pg.keyboard.up('KeyE'); await pg.wait_for_timeout(200); s1 = await spot()
+            await pg.keyboard.down('ArrowDown'); await pg.wait_for_timeout(700); await pg.keyboard.up('ArrowDown'); await pg.wait_for_timeout(200); s2 = await spot(); ok(s2 != s1 or s1 != s0, f'keys move you: {s0} -> {s1} -> {s2}')
+            await pg.mouse.move(cx + 480, cy); await pg.mouse.down(); await pg.mouse.move(cx - 560, cy, steps=8); await pg.mouse.up(); await pg.wait_for_timeout(300); s3 = await spot(); ok(s3.split(',')[2] != s2.split(',')[2], f'dragging turns the view: {s2} -> {s3}')
+            await pg.mouse.click(cx, view['y'] + view['height'] * .86); await pg.wait_for_timeout(1500); s4 = await spot(); ok(s4 != s3, f'a click on the floor walks there: {s3} -> {s4}')
+        pl = await pg.locator('.plan').bounding_box(); await pg.mouse.click(pl['x'] + pl['width'] * .3, pl['y'] + pl['height'] * .3); await pg.wait_for_timeout(2600); s5 = await spot(); ok(s5 != s0, f'a click on the plan walks there: {s5}')
+        await pg.click('.seg button >> nth=1'); await pg.wait_for_timeout(1500); ok(await pg.locator('.stage-3d[data-mode=above]').count() == 1, 'the view from above opens'); await shot('above'); await pg.click('.seg button >> nth=0')
+        ok('+998 90' not in await pg.inner_text('body'), 'the phone number is hidden from guests'); await pg.click('text=Show the phone number'); await pg.wait_for_selector('.account'); ok(True, 'asking for the number leads to sign-in')
+        await enter('renter'); await go(link, '.owner'); await pg.click('text=Show the phone number'); await pg.wait_for_selector('.owner a'); ok('+998 90 123 45 67' in await pg.inner_text('.owner'), 'a signed-in renter gets the number')
+        ok(await pg.locator('#nav a:has-text("Review desk")').count() == 0, 'a renter has no review desk'); await go('/desk', '.blank h1'); text = await pg.inner_text('.blank'); ok('Only administrators' in text, f'the desk refuses a renter: {text[:60]!r}')
+        await leave(); await enter('owner'); await go('/mine', '.home-rows'); await row.locator('text=Delete').click(); await pg.click('dialog.ask .danger'); await pg.wait_for_selector('text=The home is deleted.'); await go(link, '.blank h1'); ok(True, 'deleting removes the page')
+        await b.close()
+    print(f'\n{n} checks, {len(bad)} problems'); [print(' -', x) for x in dict.fromkeys(bad)]; sys.exit(bool(bad))
+asyncio.run(main())

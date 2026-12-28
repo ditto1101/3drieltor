@@ -1,7 +1,8 @@
 // The walkable room: loads a .glb made by src/recon and lets you move inside it.
-import { WebGLRenderer, Scene, PerspectiveCamera, OrthographicCamera, Color, Raycaster, Plane, Vector3, Vector2, Mesh, RingGeometry, MeshBasicMaterial, Group, CircleGeometry, LineSegments, BufferGeometry, Float32BufferAttribute, LineBasicMaterial, DoubleSide, SRGBColorSpace, NoToneMapping, MathUtils, WebGLRenderTarget } from 'three';
+import { WebGLRenderer, Scene, PerspectiveCamera, OrthographicCamera, Color, Raycaster, Plane, Vector3, Vector2, Mesh, RingGeometry, MeshBasicMaterial, Group, CircleGeometry, LineSegments, BufferGeometry, Float32BufferAttribute, LineBasicMaterial, DoubleSide, SRGBColorSpace, NoToneMapping, MathUtils, WebGLRenderTarget, ShaderMaterial } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'meshoptimizer';
+import { rayToBox } from '../recon/room.js';
 import { Ground } from './ground.js';
 
 const EYE = 1.6, SPEED = 1.7, YOU = 0xffc53d;
@@ -21,8 +22,8 @@ export function disposeRoom(group) {
 }
 
 export class Walk {
-  constructor(canvas, { onMove, onMode } = {}) {
-    this.canvas = canvas; this.onMove = onMove; this.onMode = onMode;
+  constructor(canvas, { onMove, onMode, keysOnFocus = false } = {}) {
+    this.canvas = canvas; this.keysOnFocus = keysOnFocus; this.onMove = onMove; this.onMode = onMode;
     this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = SRGBColorSpace; this.renderer.toneMapping = NoToneMapping;
     this.scene = new Scene(); this.scene.background = new Color(0x050e26);
@@ -119,11 +120,12 @@ export class Walk {
     const up = (e) => { if (pointers.delete(e.pointerId) && moved < 7 && e.type === 'pointerup') this.tap(e); this.wake(); };
     on(c, 'pointerup', up); on(c, 'pointercancel', up);
     on(c, 'pointerleave', () => { this.ring.visible = false; this.wake(); });
-    on(c, 'wheel', (e) => { e.preventDefault(); this.zoom(e.deltaY); }, { passive: false });
+    // The wheel belongs to the page; pinching a trackpad, or the wheel in full screen, moves you in the room.
+    on(c, 'wheel', (e) => { if (!e.ctrlKey && !document.fullscreenElement) return; e.preventDefault(); this.zoom(e.deltaY * (e.ctrlKey ? 6 : 1)); }, { passive: false });
     const names = { ArrowUp: 'f', KeyW: 'f', ArrowDown: 'b', KeyS: 'b', KeyA: 'l', KeyD: 'r', ArrowLeft: 'tl', ArrowRight: 'tr', KeyQ: 'tl', KeyE: 'tr' };
     on(window, 'keydown', (e) => {
       if (e.target.closest?.('input,textarea,select,[contenteditable]') || e.metaKey || e.ctrlKey || e.altKey) return;
-      const k = names[e.code]; if (!k) return;
+      const k = names[e.code]; if (!k || (document.activeElement !== c && (this.keysOnFocus || c.getBoundingClientRect().bottom < innerHeight * 0.45))) return;
       e.preventDefault(); this.keys.add(k); this.route = []; this.wake();
     });
     on(window, 'keyup', (e) => { this.keys.delete(names[e.code]); });
@@ -148,6 +150,12 @@ export class Walk {
     if (!p || !this.dims || p.x < 0 || p.z < 0 || p.x > this.dims.w || p.z > this.dims.l) return null;
     return p;
   }
+  // A wall was tapped: the place to stand is just in front of it.
+  byTheWall() {
+    const { origin: o, direction: d } = this.ray.ray, flat = Math.hypot(d.x, d.z); if (flat < 0.3) return null;
+    const far = rayToBox([o.x, this.dims.h / 2, o.z], [d.x / flat, 0, d.z / flat], this.dims), go = Math.max(0, far - 0.6);
+    return { x: o.x + (d.x / flat) * go, z: o.z + (d.z / flat) * go };
+  }
   hover(e) {
     const p = this.pickFloor(e);
     this.ring.visible = !!p;
@@ -156,7 +164,7 @@ export class Walk {
     this.wake();
   }
   tap(e) {
-    const p = this.pickFloor(e);
+    const p = this.pickFloor(e) ?? (this.mode === 'walk' ? this.byTheWall() : null);
     if (!p) return;
     if (this.mode === 'above') { this.setMode('walk'); this.placeAt(p.x, p.z); return; }
     this.walkTo(p.x, p.z);
@@ -169,6 +177,24 @@ export class Walk {
 
   walkTo(x, z) { if (!this.ground) return; this.route = this.ground.path(this.me.x, this.me.z, x, z); this.wake(); }
   placeAt(x, z) { [this.me.x, this.me.z] = this.ground.nearestFree(x, z); this.route = []; this.wake(); this.report(); }
+  stand({ x, z, yaw }) { this.placeAt(x, z); this.me.yaw = yaw; this.me.pitch = -0.08; this.report(); this.wake(); }
+  // Where would an estate agent stand? Part of the way into each corner, looking across the room;
+  // of those views the one with the most to see wins.
+  bestView() {
+    const { w, l } = this.dims, me = { ...this.me }, blend = this.blend, cam = this.camera.clone(), size = [96, 64]; let best = null;
+    const target = new WebGLRenderTarget(...size), px = new Uint8Array(size[0] * size[1] * 4); cam.aspect = 1.5; cam.fov = 62; cam.updateProjectionMatrix(); this.blend = 0;
+    for (const [cx, cz] of [[0, 0], [w, 0], [w, l], [0, l]]) {
+      const [x, z] = this.ground.nearestFree(me.x + (cx - me.x) * 0.55, me.z + (cz - me.z) * 0.55), yaw = Math.atan2(w - cx - x, -(l - cz - z));
+      this.me = { x, z, yaw, pitch: -0.08 }; this.pose(); cam.position.copy(this.camera.position); cam.quaternion.copy(this.camera.quaternion);
+      this.renderer.setRenderTarget(target); this.renderer.render(this.scene, cam); this.renderer.readRenderTargetPixels(target, 0, 0, ...size, px);
+      let detail = 0; for (let i = 0; i < px.length - 4 * size[0] - 4; i += 4) detail += Math.min(40, Math.abs(px[i + 1] - px[i + 5])) + Math.min(40, Math.abs(px[i + 1] - px[i + 1 + 4 * size[0]]));
+      const reach = Math.hypot(w - cx - x, l - cz - z), score = detail * Math.sqrt(reach);
+      if (!best || score > best.score) best = { x, z, yaw, score };
+    }
+    this.renderer.setRenderTarget(null); target.dispose(); this.me = me; this.blend = blend; this.wake();
+    return best;
+  }
+  get where() { return { x: this.me.x, z: this.me.z, yaw: Math.atan2(Math.sin(this.me.yaw), Math.cos(this.me.yaw)) }; }
   lookAt(yaw) { this.turnTo = yaw; this.wake(); }
   setMode(mode) { if (mode === this.mode) return; this.mode = mode; this.ring.visible = false; this.canvas.style.cursor = 'grab'; if (calm()) this.blend = mode === 'above' ? 1 : 0; this.onMode?.(mode); this.wake(); }
   setStick(x, y) { this.stick = [x, y]; if (x || y) this.route = []; this.wake(); }
@@ -239,7 +265,34 @@ export class Walk {
     if (dims) this.onMove?.({ x: me.x, z: me.z, yaw: Math.atan2(Math.sin(me.yaw), Math.cos(me.yaw)), dims, route: this.route, toWall: { a: me.z, b: dims.w - me.x, c: dims.l - me.z, d: me.x } });
   }
 
-  snapshot(type = 'image/jpeg', quality = 0.85) { this.pose(); this.renderer.render(this.scene, this.camera); return new Promise((r) => this.canvas.toBlob(r, type, quality)); }
+  // The current view as a cover picture, plus its depth for the parallax effect on cards.
+  async cover(w = 1200, h = 800) {
+    const cam = this.camera.clone(), blend = this.blend; this.blend = 0; this.pose(); this.blend = blend;
+    cam.position.copy(this.camera.position); cam.quaternion.copy(this.camera.quaternion); cam.aspect = w / h; cam.fov = 62; cam.updateProjectionMatrix();
+    const shown = [this.ring, this.you].map((o) => [o, o.visible]); shown.forEach(([o]) => { o.visible = false; });
+    const color = await this.shoot(cam, w, h, 'image/jpeg', 0.84);
+    this.scene.overrideMaterial = new ShaderMaterial({
+      uniforms: { far: { value: Math.hypot(this.dims.w, this.dims.l) } }, side: DoubleSide,
+      vertexShader: 'varying float z;void main(){vec4 p=modelViewMatrix*vec4(position,1.);z=-p.z;gl_Position=projectionMatrix*p;}',
+      fragmentShader: 'uniform float far;varying float z;void main(){float n=clamp((1./z-1./far)/(1./.9-1./far),0.,1.);gl_FragColor=vec4(vec3(pow(n,.6)),1.);}',
+    });
+    const depth = await this.shoot(cam, 300, Math.round((300 * h) / w), 'image/jpeg', 0.9);
+    this.scene.overrideMaterial.dispose(); this.scene.overrideMaterial = null;
+    shown.forEach(([o, v]) => { o.visible = v; }); this.wake();
+    return { color, depth };
+  }
+
+  shoot(cam, w, h, type, quality) {
+    const target = new WebGLRenderTarget(w, h, { samples: 4, colorSpace: this.scene.overrideMaterial ? '' : SRGBColorSpace });
+    this.renderer.setRenderTarget(target); this.renderer.render(this.scene, cam);
+    const px = new Uint8Array(w * h * 4); this.renderer.readRenderTargetPixels(target, 0, 0, w, h, px);
+    this.renderer.setRenderTarget(null); target.dispose();
+    const c = Object.assign(document.createElement('canvas'), { width: w, height: h }), ctx = c.getContext('2d'), im = ctx.createImageData(w, h);
+    for (let y = 0; y < h; y++) im.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+    for (let i = 3; i < im.data.length; i += 4) im.data[i] = 255;
+    ctx.putImageData(im, 0, 0);
+    return new Promise((r) => c.toBlob(r, type, quality));
+  }
 
   destroy() {
     this.alive = false; cancelAnimationFrame(this.raf); this.off.forEach((f) => f()); this.sizer.disconnect();

@@ -66,7 +66,7 @@ export function bakeSurfaces(shots, dims) {
       color[i * 3] /= weight[i]; color[i * 3 + 1] /= weight[i]; color[i * 3 + 2] /= weight[i];
       weight[i] = clear[i]; // soft edge towards the parts that have to be filled in
     }
-    result[name] = { image: fillHoles(color, weight, w, h), coverage: seen / weight.length, area: f.sw * f.sh };
+    result[name] = { image: fillHoles(color, weight, w, h, name.length === 1 ? 2 : 0), coverage: seen / weight.length, area: f.sw * f.sh };
   }
   // A surface nobody photographed at all takes the average colour of the walls.
   const known = SURFACES.filter((n) => result[n].coverage > 0.02);
@@ -125,15 +125,18 @@ function matchExposure(views, dims) {
  * Fills what no photo shows (behind and under furniture). Coarse colour comes from the
  * surroundings (push-pull), fine grain is borrowed from a visible patch so a floor still reads as a floor.
  */
-export function fillHoles(color, weight, w, h) {
+// On walls the first `across` steps look sideways only: behind an armchair there is more of the same
+// wall, not the garden from the window above it.
+export function fillHoles(color, weight, w, h, across = 0) {
   const levels = [{ w, h, c: color, a: weight }];
   while (levels.at(-1).w > 2 || levels.at(-1).h > 2) {
-    const p = levels.at(-1), nw = Math.max(1, p.w >> 1), nh = Math.max(1, p.h >> 1);
+    const p = levels.at(-1), flat = levels.length <= across && p.w > 8, nw = Math.max(1, p.w >> 1), nh = flat ? p.h : Math.max(1, p.h >> 1), rows = flat ? 1 : 2;
+    p.rows = rows;
     const c = new Float32Array(nw * nh * 3), a = new Float32Array(nw * nh);
     for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) {
       const i = y * nw + x; let s = 0;
-      for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
-        const j = Math.min(p.h - 1, y * 2 + dy) * p.w + Math.min(p.w - 1, x * 2 + dx), k = p.a[j];
+      for (let dy = 0; dy < rows; dy++) for (let dx = 0; dx < 2; dx++) {
+        const j = Math.min(p.h - 1, y * rows + dy) * p.w + Math.min(p.w - 1, x * 2 + dx), k = p.a[j];
         c[i * 3] += p.c[j * 3] * k; c[i * 3 + 1] += p.c[j * 3 + 1] * k; c[i * 3 + 2] += p.c[j * 3 + 2] * k; s += k;
       }
       if (s) { c[i * 3] /= s; c[i * 3 + 1] /= s; c[i * 3 + 2] /= s; a[i] = Math.min(1, s); }
@@ -146,7 +149,7 @@ export function fillHoles(color, weight, w, h) {
     for (let y = 0; y < p.h; y++) for (let x = 0; x < p.w; x++) {
       const i = y * p.w + x, a = p.a[i];
       if (a >= 1) continue;
-      const fx = Math.min(q.w - 1, Math.max(0, x / 2 - 0.25)), fy = Math.min(q.h - 1, Math.max(0, y / 2 - 0.25));
+      const fx = Math.min(q.w - 1, Math.max(0, x / 2 - 0.25)), fy = p.rows === 1 ? y : Math.min(q.h - 1, Math.max(0, y / 2 - 0.25));
       const x0 = fx | 0, y0 = fy | 0, x1 = Math.min(q.w - 1, x0 + 1), y1 = Math.min(q.h - 1, y0 + 1), tx = fx - x0, ty = fy - y0;
       for (let k = 0; k < 3; k++) {
         const v = (q.c[(y0 * q.w + x0) * 3 + k] * (1 - tx) + q.c[(y0 * q.w + x1) * 3 + k] * tx) * (1 - ty) + (q.c[(y1 * q.w + x0) * 3 + k] * (1 - tx) + q.c[(y1 * q.w + x1) * 3 + k] * tx) * ty;

@@ -109,6 +109,24 @@ export function solvePhoto({ wall, corners, dims, aspect, focal = null }) {
 }
 
 /**
+ * Width of a photographed wall divided by its height, from its four corners alone. The perspective of
+ * a rectangle gives its true proportions, so the owner only has to know the ceiling height.
+ */
+export function wallProportion({ corners, aspect, focal = null }) {
+  const [tl, tr, br, bl] = corners.map(([x, y]) => [x - 0.5, (y - 0.5) / aspect]);
+  const [ax, ay] = [tr[0] - br[0], tr[1] - br[1]], [bx, by] = [bl[0] - br[0], bl[1] - br[1]];
+  const sx = tl[0] - tr[0] + br[0] - bl[0], sy = tl[1] - tr[1] + br[1] - bl[1], det = ax * by - bx * ay;
+  if (Math.abs(det) < 1e-9) return null;
+  const g = (sx * by - bx * sy) / det, k = (ax * sy - sx * ay) / det;
+  const p = [tr[0] - tl[0] + g * tr[0], tr[1] - tl[1] + g * tr[1]], q = [bl[0] - tl[0] + k * bl[0], bl[1] - tl[1] + k * bl[1]];
+  let f = focal ?? (aspect >= 1 ? 26 / 36 : 26 / 24);
+  // Seen at an angle both ways, the corners also reveal the lens: the wall's edges must be square.
+  if (!focal && Math.abs(g * k) > 0.02) { const f2 = -(p[0] * q[0] + p[1] * q[1]) / (g * k); if (f2 > 0.12 && f2 < 6) f = Math.sqrt(f2); }
+  const r = hypot(p[0] / f, p[1] / f, g) / hypot(q[0] / f, q[1] / f, k);
+  return r > 0.2 && r < 12 ? r : null;
+}
+
+/**
  * A 360° photo measures the room by itself once the camera height is known.
  * corners: four vertical edges left to right, starting with the left edge of wall A:
  * [{ u, top, bottom }] in photo fractions.

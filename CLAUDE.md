@@ -1,0 +1,12 @@
+# 3drieltor
+
+Ijara uylari sayti: suratlardan brauzerda 3D xona yigʻiladi, ichida yuriladi, rejada turgan joy koʻrinadi. Foydalanuvchi taklif qiladi → administrator tasdiqlaydi → saytda koʻrinadi.
+
+- Repo: `ditto1101/3drieltor` (public), sayt: https://ditto1101.github.io/3drieltor/ — `main` ga push = Pages deploy (Actions). `gh` faol akkaunti boshqa: `export GH_TOKEN=$(gh auth token -u ditto1101)`.
+- Ikki rejim, bitta kod: Pages = **demo** (maʼlumot tashrif buyuruvchining brauzerida, IndexedDB); haqiqiy hisoblar = `npm run build:server && npm start` (Node + SQLite, port 8132). Server hali hech qayerga qoʻyilmagan.
+- Qoidalar va moderatsiya `src/shared/` da, ikkala rejim ham shuni ishlatadi. Oʻzgartirsang `test/server.test.js`.
+- 3D quvur `src/recon/` (sof JS, Node'da ham ishlaydi). Oʻlchov birligi metr; burchak (0,0,0) — D va A devor orasi, pol; A=-z, B=+x, C=+z, D=-x.
+- Sariq rang (`--you`) faqat «siz shu yerdasiz» degani, bezak uchun ishlatilmaydi.
+- Matnlar inglizcha kalit; yangi matn qoʻshilsa `src/i18n/uz.js` va `ru.js` ga ham (npm test tekshiradi).
+- Namuna uylar: `scripts/build-room.mjs` (panorama → glb), `homes.mjs` (homes.json), `covers.py` (muqovalar), `sample-photos.mjs`.
+- Toʻliq brauzer sinovi: `python3 test/browser/journey.py <url>` (`--phone`, `--webkit`, `--no-model`, `--server email parol`).

@@ -13,9 +13,26 @@ async function room(id, name, start) {
   return { name, model: `demo/${id}.glb`, dims: { w: r3(dims.w), l: r3(dims.l), h: r3(dims.h) }, coverage, method: 'panorama', photos: [], start };
 }
 const home = async (i, v) => ({
-  ...v, id: `sample${i}`, sample: true, cover: `demo/${v.coverOf}.jpg`, coverDepth: `demo/${v.coverOf}-depth.jpg`, phone: '+998 00 000 00 00',
+  ...v, words: words(i), id: `sample${i}`, sample: true, cover: `demo/${v.coverOf}.jpg`, coverDepth: `demo/${v.coverOf}-depth.jpg`, phone: '+998 00 000 00 00',
   ownerId: owner.id, ownerName: owner.name, status: v.status ?? 'approved', reason: null, createdAt: base + i * day, updatedAt: base + i * day, approvedAt: v.status ? null : base + (9 - i) * day,
 });
+
+// The invented listings in the site's other languages: title, district, about, room names.
+const other = {
+  1: { uz: ['Kaminli bogʻ xonasi', 'Registon mahallasi', 'Birinchi qavatdagi, bogʻga qaragan sokin xona. Ikkita bir kishilik karavot, kamin yonida ikkita kreslo, butun devor boʻylab shkaflar, yozuv stoli yonida alohida hammom.\n\nDeraza tomonga yurib boring va kreslolar bilan stolcha orasi qancha ekanini koʻring: masofalar haqiqiy.', ['Yotoqxona va dam olish burchagi']],
+    ru: ['Комната с камином и видом в сад', 'Квартал Регистан', 'Тихая комната на первом этаже с выходом в сад. Две односпальные кровати, два кресла у камина, шкафы во всю стену и своя ванная рядом с письменным столом.\n\nПодойдите к окну и посмотрите, сколько места между креслами и столиком: расстояния настоящие.', ['Спальня с зоной отдыха']] },
+  2: { uz: ['Keng karavotli va ish stolli shahar studiyasi', 'Mirobod', 'Hammasi bitta ixcham xonada: keng karavot, televizor ostida uzun ish stoli, deraza yonida kreslo va qalin pardalar. Hammom shisha eshik ortida.', ['Studiya']],
+    ru: ['Студия с большой кроватью и рабочим столом', 'Мирабад', 'Всё в одной компактной комнате: большая кровать, длинный стол под телевизором, кресло у окна и плотные шторы. Ванная за стеклянной дверью.', ['Студия']] },
+  3: { uz: ['Oshxona oroli bor oq loft', 'Yunusobod', 'Butun yon tomoni deraza boʻlgan 44 kvadrat metrlik uzun xona. Bir chetida karavot, ikkinchi chetida oq gʻishtli oshxona va orol, oʻrtada divan.', ['Loft']],
+    ru: ['Белый лофт с кухонным островом', 'Юнусабад', 'Одна длинная комната на 44 квадратных метра с окнами во всю сторону. В одном конце кровать, в другом кухня из белого кирпича с островом, между ними диван.', ['Лофт']] },
+  4: { uz: ['Taʼmirlangan ikki xonali, balkonli kvartira', 'Chilonzor', 'Ikkala xona shu yil taʼmirlangan, hali hech kim yashamagan. Har birida balkon eshigi, konditsioner va yetarli rozetka bor. Jihozsiz: oʻlchamlarga qarab mebelingiz sigʻishini tekshiring.', ['Katta xona', 'Kichik xona']],
+    ru: ['Двухкомнатная квартира с балконами после ремонта', 'Чиланзар', 'Обе комнаты закончили в этом году, в них ещё никто не жил. В каждой есть балконная дверь, кондиционер и много розеток. Без мебели: по размерам легко проверить, встанет ли ваша.', ['Большая комната', 'Маленькая комната']] },
+  5: { uz: ['Baland derazali yorugʻ zal', 'Eski shahar', 'Ikkita baland derazali keng zal, ertalab quyosh butun polga tushadi. Ikki divan qarama-qarshi devorlarda turibdi. Orqadagi yoʻlak yotoqxona va oshxonaga olib boradi.', ['Zal']],
+    ru: ['Светлый зал с высокими окнами', 'Старый город', 'Просторный зал с двумя высокими окнами, утром солнце лежит по всему полу. Два дивана стоят у противоположных стен. Коридор ведёт в спальню и на кухню.', ['Зал']] },
+  6: { uz: ['Mebelingizga tayyor boʻsh mehmonxona', 'Al-Fargʻoniy', 'Hovliga qaragan katta derazali kvadrat mehmonxona, yogʻoch peshtaxta ortida yarim ochiq oshxona. Yuqoridagi ikki yotoqxona hali suratga olinmagan.', ['Mehmonxona']],
+    ru: ['Пустая гостиная, готовая к вашей мебели', 'Аль-Фергани', 'Квадратная гостиная с большим окном во двор и полуоткрытой кухней за деревянной стойкой. Две спальни наверху пока не сняты.', ['Гостиная']] },
+};
+const words = (i) => Object.fromEntries(Object.entries(other[i]).map(([l, [title, district, about, rooms]]) => [l, { title, district, about, rooms }]));
 
 const homes = await Promise.all([
   home(1, { title: 'Garden room with a working fireplace', city: 'Samarkand', district: 'Registan quarter', price: 380, bedrooms: 1, area: 41, floor: 1, floors: 2, furnished: true, pets: true, coverOf: 'lythwood_room',

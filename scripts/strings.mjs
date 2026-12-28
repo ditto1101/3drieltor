@@ -9,8 +9,9 @@ for (const f of (await readdir(root, { recursive: true })).filter((f) => f.endsW
   for (const m of s.matchAll(/\bt\((?:n|\w+(?:\.\w+)*) === 1 \? '([^']+)' : '([^']+)'/g)) { found.add(m[1]); found.add(m[2]); }
   for (const m of s.matchAll(/\bt\(\{([^}]+)\}\[/g)) for (const x of m[1].matchAll(/: '([^']+)'/g)) found.add(x[1]);
   // Messages of the shared rules reach the screen through t(error.message).
-  if (f.startsWith('shared/') || f.startsWith('data/')) for (const m of s.matchAll(/(?:new Problem\(\d+, |f\.\w+ (?:\?\?)?= |reason: |rooms: |\?\? )(['`])([A-Z][^'`]{8,})\1/g)) found.add(m[2].replace('${LIMITS.rooms}', '8').replace('${LIMITS.open}', '20'));
+  if (f.startsWith('shared/') || f.startsWith('data/')) for (const m of s.matchAll(/(?:new Problem\(\d+, |f\.\w+ (?:\?\?)?= |reason: |rooms: |email: |\?\? )(['`])([A-Z][^'`]{8,})\1/g)) found.add(m[2].replace('${LIMITS.rooms}', '8').replace('${LIMITS.open}', '20'));
 }
+for (const m of (await readFile(new URL('../server/app.mjs', import.meta.url), 'utf8')).matchAll(/new Problem\(\d+, '([^']+)'/g)) found.add(m[1]);
 for (const n of ['Living room', 'Bedroom', 'Kitchen', 'Children’s room', 'Hall', 'Bathroom']) found.add(n);
 const list = [...found];
 if (process.argv.includes('--list')) console.log(list.join('\n'));

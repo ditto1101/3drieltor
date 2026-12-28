@@ -11,7 +11,7 @@ before(async () => {
   dir = await mkdtemp(join(tmpdir(), '3dr-'));
   await mkdir(join(dir, 'site')); await writeFile(join(dir, 'site/index.html'), '<h1>site</h1>'); await writeFile(join(dir, 'secret.txt'), 'no');
   store = sqliteStore(join(dir, 'data'));
-  app = createApp({ store, site: join(dir, 'site'), origins: ['https://good.example'], rounds: 1000, signUpsPerHour: 14 });
+  app = createApp({ store, site: join(dir, 'site'), origins: ['https://good.example'], rounds: 1000, signUpsPerHour: 40 });
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.address().port}`;
 });
@@ -29,6 +29,7 @@ const account = async (email, role) => {
 const jpeg = () => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 1)]);
 const glb = () => Buffer.concat([Buffer.from('glTF'), Buffer.alloc(200, 2)]);
 const upload = async (token, raw, type) => (await call('POST', '/api/files', { token, raw, type })).data.id;
+const review = async (id, token, body) => call('POST', `/api/homes/${id}/review`, { token, body: { seen: store.home(id).updatedAt, ...body } });
 const homeFor = async (token, extra) => ({
   title: 'Sunny flat near the park', city: 'Tashkent', district: 'Yunusabad', about: 'Two bright rooms, quiet yard, metro in five minutes.', phone: '+998 90 123 45 67',
   price: 450, bedrooms: 2, area: 64, floor: 3, floors: 9, furnished: true, pets: false, cover: await upload(token, jpeg(), 'image/jpeg'),
@@ -46,11 +47,11 @@ test('a home is public only after an administrator approves it', async () => {
   assert.equal((await call('GET', `/api/homes/${id}`, { token: owner.token })).status, 200);
   assert.equal((await call('GET', '/api/desk', { token: owner.token })).status, 403);
   for (const token of [owner.token, other.token]) assert.equal((await call('POST', `/api/homes/${id}/review`, { token, body: { approve: true } })).status, 403);
-  assert.equal((await call('POST', `/api/homes/${id}/review`, { token: boss.token, body: { approve: false } })).status, 422);
-  const no = await call('POST', `/api/homes/${id}/review`, { token: boss.token, body: { approve: false, reason: 'Show the kitchen too.' } });
+  assert.equal((await review(id, boss.token, { approve: false })).status, 422);
+  const no = await review(id, boss.token, { approve: false, reason: 'Show the kitchen too.' });
   assert.equal(no.data.status, 'rejected');
   assert.equal((await call('GET', '/api/mine', { token: owner.token })).data[0].reason, 'Show the kitchen too.');
-  await call('POST', `/api/homes/${id}/review`, { token: boss.token, body: { approve: true } });
+  await review(id, boss.token, { approve: true });
   const list = (await call('GET', '/api/homes')).data;
   assert.equal(list.length, 1);
   assert.ok(!JSON.stringify(list).includes('123 45 67'), 'phone must not be in the public list');
@@ -64,6 +65,25 @@ test('a home is public only after an administrator approves it', async () => {
   assert.equal((await call('GET', '/api/homes')).data.length, 0);
   assert.equal((await call('DELETE', `/api/homes/${id}`, { token: other.token })).status, 404);
   assert.equal((await call('DELETE', `/api/homes/${id}`, { token: owner.token })).status, 200);
+});
+
+test('an administrator cannot approve a version they have not seen', async () => {
+  const owner = await account('swap@x.uz'), boss = await account('boss2@x.uz', 'admin');
+  const { data: first } = await call('POST', '/api/homes', { token: owner.token, body: await homeFor(owner.token) });
+  await call('PUT', `/api/homes/${first.id}`, { token: owner.token, body: await homeFor(owner.token, { title: 'Something else entirely' }) });
+  assert.equal((await call('POST', `/api/homes/${first.id}/review`, { token: boss.token, body: { approve: true, seen: first.updatedAt } })).status, 409);
+  assert.equal((await call('POST', `/api/homes/${first.id}/review`, { token: boss.token, body: { approve: true } })).status, 409);
+  assert.equal((await call('GET', `/api/homes/${first.id}`)).status, 404);
+  await call('DELETE', `/api/homes/${first.id}`, { token: owner.token });
+});
+
+test('broken requests get an answer and never stop the server', async () => {
+  const { connect } = await import('node:net');
+  const raw = (text) => new Promise((r) => { const s = connect(app.address().port, '127.0.0.1', () => s.end(text)); let out = ''; s.on('data', (d) => { out += d; }).on('close', () => r(out)).on('error', () => r(out)); });
+  assert.match(await raw('GET // HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'), /^HTTP\/1.1 400/);
+  assert.match(await raw('GET /%E0%A4%A HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'), /^HTTP\/1.1 400/);
+  for (const path of ['/api/register', '/api/sign-in']) for (const b of ['null', '[]', '1', '"x"', '{', '{"email":{"a":1},"password":[]}']) { const r = await call('POST', path, { raw: b }); assert.ok(r.status >= 400 && r.status < 500, `${path} ${b} -> ${r.status}`); }
+  assert.equal((await call('GET', '/api/homes')).status, 200);
 });
 
 test('nobody can grant themselves the administrator role or skip the queue', async () => {

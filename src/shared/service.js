@@ -105,7 +105,7 @@ export function createService({ store, now = Date.now, rounds = 600000 }) {
     async edit(user, id, input) {
       const old = await own(user, id), v = checkHome(input);
       await ownFiles(user, v);
-      const h = { ...old, ...v, status: 'pending', reason: null, updatedAt: now() };
+      const h = { ...old, ...v, status: 'pending', reason: null, updatedAt: Math.max(now(), old.updatedAt + 1) };
       await store.saveHome(h);
       return h;
     },
@@ -119,10 +119,12 @@ export function createService({ store, now = Date.now, rounds = 600000 }) {
     },
     async remove(user, id) { const h = await own(user, id); await store.dropHome(h); return { ok: true }; },
 
-    async review(user, id, { approve, reason }) {
+    // `seen` is the version the administrator looked at: nobody approves something they have not seen.
+    async review(user, id, { approve, reason, seen }) {
       admin(user);
       const h = await store.home(id);
       if (!h) throw new Problem(404, 'This home does not exist.');
+      if (seen !== h.updatedAt) throw new Problem(409, 'The owner changed this home while you were looking at it. Check it again.');
       const why = String(reason ?? '').trim();
       if (!approve && (why.length < 5 || why.length > 500)) throw new Problem(422, 'Tell the owner what to change.', { reason: 'Write what the owner should change, 5 to 500 characters.' });
       const t = now();

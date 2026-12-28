@@ -1,5 +1,6 @@
 // The browser demo: the server's own rules on top of IndexedDB, seeded with sample homes.
 import { createService } from '../shared/service.js';
+import { lang } from '../i18n.js';
 
 const NAME = '3drieltor', TABLES = ['users', 'sessions', 'homes', 'files'];
 const wait = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
@@ -26,6 +27,7 @@ function disk(db) {
 export async function openLocal() {
   const base = await openDb().then(disk, memory);
   const seed = await fetch('demo/homes.json').then((r) => r.json());
+  for (const h of seed.homes) { const w = h.words?.[lang]; delete h.words; if (w) { h.rooms.forEach((r, i) => { r.name = w.rooms[i]; }); delete w.rooms; Object.assign(h, w); } }
   const urls = new Map();
   const byId = (list, id) => list.find((x) => x.id === id) ?? null;
   const store = {

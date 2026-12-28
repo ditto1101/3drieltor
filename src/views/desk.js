@@ -12,9 +12,11 @@ export async function mount(root, { session }) {
   const decide = async (approve) => {
     if (busy) return; busy = true; draw();
     try {
-      await api.review(id, { approve, reason }); toast(approve ? t('Approved. The home is on the site.') : t('Sent back to the owner.'));
+      await api.review(id, { approve, reason, seen: all.find((h) => h.id === id).updatedAt }); toast(approve ? t('Approved. The home is on the site.') : t('Sent back to the owner.'));
       all = await api.desk(); busy = false; pick(list()[0]);
-    } catch (e) { busy = false; error = e.fields?.reason ?? ''; if (!error) toast(t(e.message), 'bad'); draw(); root.querySelector('[name=reason]')?.focus(); }
+    } catch (e) { busy = false; error = e.fields?.reason ?? ''; if (!error) toast(t(e.message), 'bad');
+      if (e.status === 409 || e.status === 404) { all = await api.desk(); pick(all.find((h) => h.id === id) ?? list()[0]); return; }
+      draw(); root.querySelector('[name=reason]')?.focus(); }
   };
   const photos = async (e, p) => { e.preventDefault(); open(await fileUrl(p), '_blank', 'noopener'); };
   function draw() {

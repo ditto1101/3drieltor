@@ -55,6 +55,24 @@
      }
     }
    ],
+   "words": {
+    "uz": {
+     "title": "Kaminli bogʻ xonasi",
+     "district": "Registon mahallasi",
+     "about": "Birinchi qavatdagi, bogʻga qaragan sokin xona. Ikkita bir kishilik karavot, kamin yonida ikkita kreslo, butun devor boʻylab shkaflar, yozuv stoli yonida alohida hammom.\n\nDeraza tomonga yurib boring va kreslolar bilan stolcha orasi qancha ekanini koʻring: masofalar haqiqiy.",
+     "rooms": [
+      "Yotoqxona va dam olish burchagi"
+     ]
+    },
+    "ru": {
+     "title": "Комната с камином и видом в сад",
+     "district": "Квартал Регистан",
+     "about": "Тихая комната на первом этаже с выходом в сад. Две односпальные кровати, два кресла у камина, шкафы во всю стену и своя ванная рядом с письменным столом.\n\nПодойдите к окну и посмотрите, сколько места между креслами и столиком: расстояния настоящие.",
+     "rooms": [
+      "Спальня с зоной отдыха"
+     ]
+    }
+   },
    "id": "sample1",
    "sample": true,
    "cover": "demo/lythwood_room.jpg",
@@ -100,6 +118,24 @@
      }
     }
    ],
+   "words": {
+    "uz": {
+     "title": "Keng karavotli va ish stolli shahar studiyasi",
+     "district": "Mirobod",
+     "about": "Hammasi bitta ixcham xonada: keng karavot, televizor ostida uzun ish stoli, deraza yonida kreslo va qalin pardalar. Hammom shisha eshik ortida.",
+     "rooms": [
+      "Studiya"
+     ]
+    },
+    "ru": {
+     "title": "Студия с большой кроватью и рабочим столом",
+     "district": "Мирабад",
+     "about": "Всё в одной компактной комнате: большая кровать, длинный стол под телевизором, кресло у окна и плотные шторы. Ванная за стеклянной дверью.",
+     "rooms": [
+      "Студия"
+     ]
+    }
+   },
    "id": "sample2",
    "sample": true,
    "cover": "demo/hotel_room.jpg",
@@ -145,6 +181,24 @@
      }
     }
    ],
+   "words": {
+    "uz": {
+     "title": "Oshxona oroli bor oq loft",
+     "district": "Yunusobod",
+     "about": "Butun yon tomoni deraza boʻlgan 44 kvadrat metrlik uzun xona. Bir chetida karavot, ikkinchi chetida oq gʻishtli oshxona va orol, oʻrtada divan.",
+     "rooms": [
+      "Loft"
+     ]
+    },
+    "ru": {
+     "title": "Белый лофт с кухонным островом",
+     "district": "Юнусабад",
+     "about": "Одна длинная комната на 44 квадратных метра с окнами во всю сторону. В одном конце кровать, в другом кухня из белого кирпича с островом, между ними диван.",
+     "rooms": [
+      "Лофт"
+     ]
+    }
+   },
    "id": "sample3",
    "sample": true,
    "cover": "demo/brown_photostudio_04.jpg",
@@ -207,6 +261,26 @@
      }
     }
    ],
+   "words": {
+    "uz": {
+     "title": "Taʼmirlangan ikki xonali, balkonli kvartira",
+     "district": "Chilonzor",
+     "about": "Ikkala xona shu yil taʼmirlangan, hali hech kim yashamagan. Har birida balkon eshigi, konditsioner va yetarli rozetka bor. Jihozsiz: oʻlchamlarga qarab mebelingiz sigʻishini tekshiring.",
+     "rooms": [
+      "Katta xona",
+      "Kichik xona"
+     ]
+    },
+    "ru": {
+     "title": "Двухкомнатная квартира с балконами после ремонта",
+     "district": "Чиланзар",
+     "about": "Обе комнаты закончили в этом году, в них ещё никто не жил. В каждой есть балконная дверь, кондиционер и много розеток. Без мебели: по размерам легко проверить, встанет ли ваша.",
+     "rooms": [
+      "Большая комната",
+      "Маленькая комната"
+     ]
+    }
+   },
    "id": "sample4",
    "sample": true,
    "cover": "demo/small_empty_room_1.jpg",
@@ -252,6 +326,24 @@
      }
     }
    ],
+   "words": {
+    "uz": {
+     "title": "Baland derazali yorugʻ zal",
+     "district": "Eski shahar",
+     "about": "Ikkita baland derazali keng zal, ertalab quyosh butun polga tushadi. Ikki divan qarama-qarshi devorlarda turibdi. Orqadagi yoʻlak yotoqxona va oshxonaga olib boradi.",
+     "rooms": [
+      "Zal"
+     ]
+    },
+    "ru": {
+     "title": "Светлый зал с высокими окнами",
+     "district": "Старый город",
+     "about": "Просторный зал с двумя высокими окнами, утром солнце лежит по всему полу. Два дивана стоят у противоположных стен. Коридор ведёт в спальню и на кухню.",
+     "rooms": [
+      "Зал"
+     ]
+    }
+   },
    "id": "sample5",
    "sample": true,
    "cover": "demo/brown_photostudio_05.jpg",
@@ -298,6 +390,24 @@
      }
     }
    ],
+   "words": {
+    "uz": {
+     "title": "Mebelingizga tayyor boʻsh mehmonxona",
+     "district": "Al-Fargʻoniy",
+     "about": "Hovliga qaragan katta derazali kvadrat mehmonxona, yogʻoch peshtaxta ortida yarim ochiq oshxona. Yuqoridagi ikki yotoqxona hali suratga olinmagan.",
+     "rooms": [
+      "Mehmonxona"
+     ]
+    },
+    "ru": {
+     "title": "Пустая гостиная, готовая к вашей мебели",
+     "district": "Аль-Фергани",
+     "about": "Квадратная гостиная с большим окном во двор и полуоткрытой кухней за деревянной стойкой. Две спальни наверху пока не сняты.",
+     "rooms": [
+      "Гостиная"
+     ]
+    }
+   },
    "id": "sample6",
    "sample": true,
    "cover": "demo/lebombo.jpg",

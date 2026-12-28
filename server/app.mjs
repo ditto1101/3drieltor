@@ -43,7 +43,7 @@ export function createApp({ store, site, origins = [], trustProxy = false, round
   ];
 
   return createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://x');
+    let url; try { url = new URL(req.url, 'http://x'); } catch { json(res, 400, { error: 'Bad address.' }); return; }
     const origin = req.headers.origin;
     res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'same-origin');
     if (origin && origins.includes(origin)) {
@@ -55,7 +55,7 @@ export function createApp({ store, site, origins = [], trustProxy = false, round
       if (url.pathname.startsWith('/files/')) return await sendUpload(req, res, url.pathname.slice(7));
       if (!url.pathname.startsWith('/api/')) return await sendSite(req, res, url.pathname);
       const token = /^Bearer (\w{64})$/.exec(req.headers.authorization ?? '')?.[1];
-      const ctx = { req, token, ip: (trustProxy && String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim()) || req.socket.remoteAddress, json: async () => parse(await body(req, 256 * 1024)) };
+      const ctx = { req, token, ip: (trustProxy && String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim()) || req.socket.remoteAddress, json: async () => parse(await body(req, 256 * 1024)) ?? {} };
       for (const [method, pattern, run] of routes) {
         const m = pattern.exec(url.pathname);
         if (!m || method !== req.method) continue;

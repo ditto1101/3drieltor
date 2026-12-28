@@ -84,10 +84,10 @@ async def main():
             await pg.touchscreen.tap(cx, view['y'] + view['height'] * .72); await pg.wait_for_timeout(1500); ok(await spot() != s0, f'a tap on the floor walks there: {s0} -> {await spot()}')
             st = await pg.locator('.stick').bounding_box(); ok(st is not None, 'phones get a joystick')
         else:
+            await pg.mouse.click(cx, view['y'] + view['height'] * .86); await pg.wait_for_timeout(1500); s0b = await spot(); ok(s0b != s0, f'a click on the floor walks there: {s0} -> {s0b}'); s0 = s0b
             await pg.focus('.scene'); await pg.keyboard.down('KeyE'); await pg.wait_for_timeout(700); await pg.keyboard.up('KeyE'); await pg.wait_for_timeout(200); s1 = await spot()
             await pg.keyboard.down('ArrowDown'); await pg.wait_for_timeout(700); await pg.keyboard.up('ArrowDown'); await pg.wait_for_timeout(200); s2 = await spot(); ok(s2 != s1 or s1 != s0, f'keys move you: {s0} -> {s1} -> {s2}')
             await pg.mouse.move(cx + 480, cy); await pg.mouse.down(); await pg.mouse.move(cx - 560, cy, steps=8); await pg.mouse.up(); await pg.wait_for_timeout(300); s3 = await spot(); ok(s3.split(',')[2] != s2.split(',')[2], f'dragging turns the view: {s2} -> {s3}')
-            await pg.mouse.click(cx, view['y'] + view['height'] * .86); await pg.wait_for_timeout(1500); s4 = await spot(); ok(s4 != s3, f'a click on the floor walks there: {s3} -> {s4}')
         pl = await pg.locator('.plan').bounding_box(); await pg.mouse.click(pl['x'] + pl['width'] * .3, pl['y'] + pl['height'] * .3); await pg.wait_for_timeout(2600); s5 = await spot(); ok(s5 != s0, f'a click on the plan walks there: {s5}')
         await pg.click('.seg button >> nth=1'); await pg.wait_for_timeout(1500); ok(await pg.locator('.stage-3d[data-mode=above]').count() == 1, 'the view from above opens'); await shot('above'); await pg.click('.seg button >> nth=0')
         ok('+998 90' not in await pg.inner_text('body'), 'the phone number is hidden from guests'); await pg.click('text=Show the phone number'); await pg.wait_for_selector('.account'); ok(True, 'asking for the number leads to sign-in')

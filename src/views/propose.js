@@ -15,16 +15,20 @@ export async function mount(root, { args: [id], session }) {
   let errors = {}, busy = '', restored = !old && !!load(who);
   const save = () => { if (!old) store({ who, v }); };
 
+  let unsaved = null; // a finished room whose upload failed: nobody should have to build it twice
   async function addRoom() {
     const { openStudio } = await import('../studio/studio.js');
-    const r = await openStudio({ taken: v.rooms.map((x) => x.name) }); if (!r) return;
+    const r = await openStudio({ taken: v.rooms.map((x) => x.name) }); if (r) await keepRoom(r);
+  }
+  async function keepRoom(r) {
+    unsaved = null;
     busy = t('Saving the room'); draw();
     try {
       const [model, cover, coverDepth, ...photos] = await Promise.all([r.glb, r.cover.color, r.cover.depth, ...r.photos].map((b) => api.upload(b)));
       v = { ...v, rooms: [...v.rooms, { name: r.name, model, dims: r.dims, coverage: r.coverage, method: r.method, photos, start: r.start, cover, coverDepth }] };
       if (!v.cover) Object.assign(v, { cover, coverDepth });
       delete errors.rooms; save();
-    } catch (e) { toast(t(e.fields?.rooms ?? e.message), 'bad'); }
+    } catch (e) { unsaved = r; toast(t(e.fields?.rooms ?? e.message), 'bad'); }
     busy = ''; draw(); root.querySelector('.room-cards li:nth-last-child(2) button')?.focus();
   }
   const drop = async (i) => {
@@ -54,6 +58,7 @@ export async function mount(root, { args: [id], session }) {
         <ul class="room-cards">${v.rooms.map((r, i) => html`<li><div class="pic">${r.cover || v.cover ? html`<img src=${src(r.cover ?? v.cover)} alt="" />` : nothing}</div><div><b>${r.name}</b><span class="muted num">${metres(r.dims.w)} × ${metres(r.dims.l)} × ${metres(r.dims.h)} ${t('m')}</span></div>
             <div class="acts">${r.cover && v.rooms.length > 1 ? html`<label class="check"><input type="radio" name="cover-of" .checked=${v.cover === r.cover} @change=${() => { v.cover = r.cover; v.coverDepth = r.coverDepth; save(); draw(); }} />${t('Cover')}</label>` : nothing}<button type="button" class="btn ghost small square" aria-label=${t('Remove {name}', { name: r.name })} @click=${() => drop(i)}>${icon('trash')}</button></div></li>`)}
           ${v.rooms.length < LIMITS.rooms ? html`<li class="add"><button type="button" ?disabled=${!!busy} @click=${addRoom}>${icon(busy ? 'spin' : 'cube')}<b>${busy || (v.rooms.length ? t('Add another room') : t('Build the first room'))}</b><span>${t('Four photos or one 360° photo')}</span></button></li>` : nothing}</ul>
+        ${unsaved ? html`<p class="note bad" role="alert">${icon('cube')}<span>${t('“{name}” is built but not saved yet.', { name: unsaved.name })} <button type="button" class="text" @click=${() => keepRoom(unsaved)}>${t('Try again')}</button></span></p>` : nothing}
         ${errors.rooms ? html`<p class="err" role="alert">${t(errors.rooms)}</p>` : nothing}</section>
       <section><h2>${t('About the home')}</h2><div class="grid">
         <div class="full">${f('title', t('Title'), { maxlength: 80, placeholder: t('Bright two-room flat near the park') })}</div>

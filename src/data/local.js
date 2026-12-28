@@ -49,12 +49,13 @@ export async function openLocal() {
       const used = new Set((await store.homes({})).flatMap((x) => [x.cover, x.coverDepth, ...x.rooms.flatMap((r) => [r.model, ...r.photos])]));
       for (const id of files) if (!used.has(id)) await base.del('files', id);
     },
-    async addFile(meta, data) { await base.put('files', { ...meta, blob: new Blob([data], { type: meta.type }) }); },
+    // Plain bytes: Safari refuses to keep Blobs in private windows.
+    async addFile(meta, data) { await base.put('files', { ...meta, data: data.slice().buffer }); },
     async fileMeta(id) { return id.startsWith('demo/') ? { id, ownerId: seed.homes.find((h) => JSON.stringify(h).includes(`"${id}"`))?.ownerId } : base.get('files', id); },
     async usage(ownerId) { return (await base.all('files')).reduce((n, f) => n + (f.ownerId === ownerId ? f.size : 0), 0); },
     async fileUrl(id) {
       if (id.startsWith('demo/')) return id;
-      if (!urls.has(id)) { const f = await base.get('files', id); if (!f) throw new Error('missing file'); urls.set(id, URL.createObjectURL(f.blob)); }
+      if (!urls.has(id)) { const f = await base.get('files', id); if (!f) throw new Error('missing file'); urls.set(id, URL.createObjectURL(new Blob([f.data], { type: f.type }))); }
       return urls.get(id);
     },
   };

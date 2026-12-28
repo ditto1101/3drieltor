@@ -119,6 +119,17 @@ test('guessing a password is slowed down', async () => {
   assert.equal(codes.at(-1), 429);
 });
 
+test('guesses from one address do not lock the owner of the account out', async () => {
+  const proxied = createApp({ store, rounds: 1000, trustProxy: true, site: dir });
+  await new Promise((r) => proxied.listen(0, '127.0.0.1', r));
+  const from = async (ip, password) => (await fetch(`http://127.0.0.1:${proxied.address().port}/api/sign-in`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': `9.9.9.9, ${ip}` }, body: JSON.stringify({ email: 'victim@x.uz', password }) })).status;
+  await account('victim@x.uz');
+  let last; for (let i = 0; i < 12; i++) last = await from('203.0.113.5', `guess ${i}`);
+  assert.equal(last, 429);
+  assert.equal(await from('198.51.100.7', 'long-enough'), 200);
+  proxied.closeAllConnections(); proxied.close();
+});
+
 test('uploads: only real pictures and rooms, only when signed in', async () => {
   const a = await account('up@x.uz');
   assert.equal((await call('POST', '/api/files', { raw: jpeg(), type: 'image/jpeg' })).status, 401);

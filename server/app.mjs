@@ -20,9 +20,12 @@ export function createApp({ store, site, origins = [], trustProxy = false, round
     if (hits.size > 20000) hits.clear();
   };
 
+  // Strict per address, loose per account: a stranger's guesses must not lock the owner of the account out.
+  const signInLimits = (ip, email) => { limit(`s${ip}`, 20, 600e3); limit(`p${ip} ${email}`, 10, 600e3); limit(`e${email}`, 200, 600e3); };
+
   const routes = [
     ['POST', /^\/api\/register$/, async (c) => { limit(`r${c.ip}`, signUpsPerHour, 3600e3); return service.register(await c.json()); }],
-    ['POST', /^\/api\/sign-in$/, async (c) => { const b = await c.json(); limit(`s${c.ip}`, 20, 600e3); limit(`e${String(b?.email).toLowerCase().slice(0, 120)}`, 10, 600e3); return service.signIn(b ?? {}); }],
+    ['POST', /^\/api\/sign-in$/, async (c) => { const b = await c.json(); signInLimits(c.ip, String(b?.email).trim().toLowerCase().slice(0, 120)); return service.signIn(b ?? {}); }],
     ['POST', /^\/api\/sign-out$/, (c) => service.signOut(c.token)],
     ['GET', /^\/api\/me$/, (c) => ({ user: c.user })],
     ['GET', /^\/api\/homes$/, () => service.homes()],

@@ -16,7 +16,9 @@ async def main():
         ctx = await b.new_context(viewport=size, locale='en-US', has_touch=o.phone, is_mobile=o.phone and not o.webkit); pg = await ctx.new_page(); pg.set_default_timeout(15000)
         noise = ('Lit is in dev', 'GPU stall', 'responded with a status of 4') + (('ERR_FAILED', 'depth on', 'net::', 'Failed to fetch') if o.no_model else ())
         pg.on('console', lambda m: bad.append(f'console {m.type}: {m.text[:300]}') if m.type in ('error', 'warning') and not any(x in m.text for x in noise) else None)
-        pg.on('pageerror', lambda e: bad.append(f'page error: {str(e)[:300]}'))
+        # WebKit itself reports a room download cancelled by leaving the page; a download the page still needs is logged by the site as an error.
+        gone = lambda e: o.webkit and '.glb due to access control checks' in str(e)
+        pg.on('pageerror', lambda e: print('note: a download was cancelled by leaving') if gone(e) else bad.append(f'page error: {str(e)[:300]}'))
         if o.no_model: await ctx.route('**/huggingface.co/**', lambda r: r.abort())
         async def shot(name):
             if o.shots: await pg.screenshot(path=f'{o.shots}/{name}.png')
@@ -65,7 +67,7 @@ async def main():
         await pg.select_option('[name=city]', 'Tashkent'); await shot('form'); await pg.click('text=Send for review'); await pg.wait_for_selector(f'.home-rows li:has-text("{title}")')
         row = pg.locator(f'.home-rows li:has-text("{title}")'); ok('Waiting for review' in await row.inner_text(), 'the owner sees it waiting'); await shot('mine')
         link = (await row.locator('a:has-text("View")').get_attribute('href'))[1:]
-        await leave(); await go('/homes', '.card, .blank'); ok(await pg.locator(f'text={title}').count() == 0, 'visitors do not see it before approval')
+        await leave(); await go('/homes', '.page.homes .card'); await pg.wait_for_selector('.hero', state='detached'); ok(await pg.locator(f'text={title}').count() == 0, 'visitors do not see it before approval')
         await go(link, '.blank h1'); ok('not on the site' in await pg.inner_text('.blank'), 'its address is closed to visitors too')
 
         await enter('admin'); await go('/desk', '.desk'); await pg.click(f'.queue button:has-text("{title}")'); await pg.wait_for_selector('.case .poster.gone, .case .poster[hidden]', state='attached'); await pg.wait_for_timeout(600)
@@ -76,7 +78,7 @@ async def main():
         await row.locator('text=Edit').click(); await pg.wait_for_selector('.propose'); await pg.fill('[name=about]', 'Two rooms, a kitchen and a balcony. Three minutes from Chilanzar metro station.'); await pg.click('text=Save and send for review'); await pg.wait_for_selector('.home-rows'); await leave()
         await enter('admin'); await go('/desk', '.desk'); await pg.click(f'.queue button:has-text("{title}")'); await pg.click('.verdict .btn:has-text("Approve")'); await pg.wait_for_selector('text=Approved. The home is on the site.'); await leave()
 
-        await go('/homes', '.card'); ok(await pg.locator(f'.card:has-text("{title}")').count() == 1, 'after approval everyone sees it'); await shot('homes')
+        await go('/homes', '.page.homes .card'); await pg.wait_for_selector('.hero', state='detached'); ok(await pg.locator(f'.page.homes .card:has-text("{title}")').count() == 1, 'after approval everyone sees it'); await shot('homes')
         await pg.click(f'.card:has-text("{title}")'); await pg.wait_for_selector('.stage-3d .poster.gone, .stage-3d .poster[hidden]', state='attached'); await pg.wait_for_timeout(2600)
         spot = lambda: pg.get_attribute('.spot', 'data-at'); s0 = await spot(); await shot('home')
         view = await pg.locator('.scene').bounding_box(); cx, cy = view['x'] + view['width'] / 2, view['y'] + view['height'] / 2

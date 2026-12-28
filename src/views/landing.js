@@ -83,7 +83,7 @@ function hero(root, off) {
     scene.still = still; await scene.load(ROOM);
     load.classList.add('done'); scene.set(still ? 0.5 : progress());
     if (still) { scene.shown = 0.5; scene.t0 = -1e6; }
-  }).catch((e) => { console.error(e); load.classList.add('done'); box.classList.add('failed'); });
+  }).catch((e) => { if (dead) return; console.error(e); load.classList.add('done'); box.classList.add('failed'); });
   const io = new IntersectionObserver(([e]) => scene?.show(e.isIntersecting)); io.observe(box);
   off.push(() => { dead = true; removeEventListener('scroll', tick); removeEventListener('resize', tick); cancelAnimationFrame(raf); io.disconnect(); scene?.destroy(); });
 }

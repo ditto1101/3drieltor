@@ -45,7 +45,7 @@ export function mountStage(el, { rooms, poster, wide = true, extra = nothing, on
       const old = walk.room; walk.setRoom(room, r.start); if (old) disposeRoom(old);
       plan.setRoom(walk.plan, room.info.dims, innerWidth < 700 ? 150 : 230); walk.report();
       $('.wait').hidden = true; const p = $('.poster'); p.classList.add('gone'); setTimeout(() => { p.hidden = true; }, 700); onReady?.();
-    } catch (e) { console.error(e); if (!dead && mine === token) { $('.wait').hidden = true; $('.fail').hidden = false; } } finally { if (made) URL.revokeObjectURL(made); }
+    } catch (e) { if (!dead && mine === token) { console.error(e); $('.wait').hidden = true; $('.fail').hidden = false; } } finally { if (made) URL.revokeObjectURL(made); }
   }
 
   draw();

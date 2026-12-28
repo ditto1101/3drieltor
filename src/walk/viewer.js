@@ -10,7 +10,9 @@ const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 
 export async function loadRoom(url, onProgress) {
-  const gltf = await loader.loadAsync(url, (e) => e.total && onProgress?.(e.loaded / e.total));
+  const get = () => loader.loadAsync(url, (e) => e.total && onProgress?.(e.loaded / e.total));
+  // A connection that drops for a moment should not end in an error page: one quiet second try.
+  const gltf = await get().catch(async () => { await new Promise((r) => { setTimeout(r, 700); }); return get(); });
   const info = gltf.parser.json.extras;
   if (!info?.dims) throw new Error('This file is not a 3drieltor room.');
   gltf.scene.traverse((o) => { if (o.isMesh) { o.material.map.anisotropy = 8; o.frustumCulled = o.name.length <= 7; } });

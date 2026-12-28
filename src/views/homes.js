@@ -23,7 +23,7 @@ export async function mount(root, { query }) {
   const option = (v, text, cur) => html`<option value=${v} .selected=${v === cur}>${text}</option>`;
   function draw() {
     const list = pick();
-    render(html`<div class="page">
+    render(html`<div class="page homes">
       <div class="page-head"><h1>${t('Homes for rent')}</h1><p>${t('Every home here was checked by an administrator and has at least one room you can walk through.')}</p></div>
       <form class="filters" @change=${change} @submit=${(e) => e.preventDefault()} aria-label=${t('Filter homes')}>
         <label class="field"><span>${t('City')}</span><select name="city">${option('', t('Any city'), f.city)}${CITIES.map((c) => option(c, t(c), f.city))}</select></label>

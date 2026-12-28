@@ -7,7 +7,7 @@ import argparse, asyncio, sys, time
 from playwright.async_api import async_playwright
 
 a = argparse.ArgumentParser(); a.add_argument('url'); a.add_argument('--server', nargs=2); a.add_argument('--webkit', action='store_true'); a.add_argument('--phone', action='store_true'); a.add_argument('--shots'); a.add_argument('--no-model', action='store_true')
-o = a.parse_args(); BASE = o.url.rstrip('/') + '/'; bad = []; n = 0; stamp = str(int(time.time()))
+o = a.parse_args(); BASE = o.url.rstrip('/') + '/'; bad = []; n = 0; stamp = str(time.time_ns() // 1000)
 
 async def main():
     async with async_playwright() as p:
@@ -49,13 +49,15 @@ async def main():
             # Put every corner where it belongs, by keyboard-free dragging.
             import json; spec = json.load(open('public/demo/photos/photos.json')); await pg.fill('.size input >> nth=0', str(spec['height'])); await pg.keyboard.press('Tab')
             await pg.click('.studio footer .btn:last-child')
+            still = True
             for k in 'abcd':
                 await pg.wait_for_selector(f'h2:has-text("wall {k.upper()}")'); await pg.wait_for_timeout(250)
                 box = await pg.locator('.marker').bounding_box(); sc = box['width'] / 1.52
                 for i, (x, y) in enumerate(spec['corners'][k]):
                     kb = await pg.locator('.knob').nth(i).bounding_box(); await pg.mouse.move(kb['x'] + kb['width'] / 2, kb['y'] + kb['height'] / 2); await pg.mouse.down()
                     await pg.mouse.move(box['x'] + (x + .26) * sc, box['y'] + (y + .25) * sc * .75, steps=5); await pg.mouse.up()
-                await pg.wait_for_timeout(120); await shot(f'mark-{k}'); await pg.click('.studio footer .btn:last-child')
+                await pg.wait_for_timeout(120); now = await pg.locator('.marker').bounding_box(); still = still and abs(now['y'] - box['y']) + abs(now['x'] - box['x']) < 1; await shot(f'mark-{k}'); await pg.click('.studio footer .btn:last-child')
+        if o.server: ok(still, 'the photo stays in place while its corners are dragged')
         await pg.wait_for_selector('.setup .fit'); fits = await pg.locator('.fit').all_inner_texts(); ok(fits.count('Fits') == 4, f'all four walls fit: {fits}')
         await shot('studio'); t = time.time(); await pg.click('text=Build the room'); await pg.wait_for_selector('.studio .result, .studio .note.bad', timeout=100000)
         ok(await pg.locator('.studio .result').count() == 1, f'the room is built ({time.time() - t:.0f} s)')
@@ -67,7 +69,7 @@ async def main():
         await pg.select_option('[name=city]', 'Tashkent'); await shot('form'); await pg.click('text=Send for review'); await pg.wait_for_selector(f'.home-rows li:has-text("{title}")')
         row = pg.locator(f'.home-rows li:has-text("{title}")'); ok('Waiting for review' in await row.inner_text(), 'the owner sees it waiting'); await shot('mine')
         link = (await row.locator('a:has-text("View")').get_attribute('href'))[1:]
-        await leave(); await go('/homes', '.page.homes .card'); await pg.wait_for_selector('.hero', state='detached'); ok(await pg.locator(f'text={title}').count() == 0, 'visitors do not see it before approval')
+        await leave(); await go('/homes', '.page.homes .card, .page.homes .blank'); await pg.wait_for_selector('.hero', state='detached'); ok(await pg.locator(f'text={title}').count() == 0, 'visitors do not see it before approval')
         await go(link, '.blank h1'); ok('not on the site' in await pg.inner_text('.blank'), 'its address is closed to visitors too')
 
         await enter('admin'); await go('/desk', '.desk'); await pg.click(f'.queue button:has-text("{title}")'); await pg.wait_for_selector('.case .poster.gone, .case .poster[hidden]', state='attached'); await pg.wait_for_timeout(600)

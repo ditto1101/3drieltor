@@ -44,6 +44,7 @@ Browser test of the whole journey (needs Python Playwright): `python3 test/brows
 
 ## Good to know
 
+- Measuring accuracy in simulation: with corners marked within 0.5% of the photo width, half of the rooms are measured within about 1% and nine in ten within 3% (6% when the lens is unknown). It has not been compared with a tape measure in real homes yet.
 - The room is modelled as a box. L-shaped rooms and sloping ceilings come out simplified.
 - What no photo shows is filled with similar colours; the share seen in photos is shown on every home.
 - The depth model (about 50 MB) is downloaded once from Hugging Face. If it cannot run, the room is built without separate furniture and the owner is told so.

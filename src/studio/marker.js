@@ -3,8 +3,8 @@ import { surface, pointOn } from '../recon/room.js';
 
 export class Marker {
   /** points: [{x, y, label, pair}] in photo fractions. A pair shares its x (the two ends of a vertical corner). */
-  constructor(el, { canvas, points, padX = 0.26, padY = 0.25, maxHeight = () => innerHeight * 0.62, onChange, draw }) {
-    Object.assign(this, { el, photo: canvas, points, padX, padY, maxHeight, onChange, paint: draw });
+  constructor(el, { canvas, points, padX = 0.26, padY = 0.25, maxHeight = () => innerHeight * 0.62, minWidth = 0, onChange, draw }) {
+    Object.assign(this, { el, photo: canvas, points, padX, padY, maxHeight, minWidth, onChange, paint: draw });
     el.classList.add('marker');
     this.back = el.appendChild(document.createElement('canvas')); this.lines = el.appendChild(document.createElement('canvas'));
     this.loupe = Object.assign(document.createElement('canvas'), { className: 'loupe', width: 300, height: 300 });
@@ -19,7 +19,7 @@ export class Marker {
   }
   fit() {
     const room = this.el.parentElement.clientWidth, iw = this.photo.width, ih = this.photo.height; if (!room) return;
-    this.s = Math.min(Math.max(room, this.minWidth ?? 0) / (iw * (1 + 2 * this.padX)), this.maxHeight() / (ih * (1 + 2 * this.padY)));
+    this.s = Math.min(Math.max(room, this.minWidth) / (iw * (1 + 2 * this.padX)), this.maxHeight() / (ih * (1 + 2 * this.padY)));
     this.W = iw * (1 + 2 * this.padX) * this.s; this.H = ih * (1 + 2 * this.padY) * this.s;
     this.el.style.width = `${this.W}px`; this.el.style.height = `${this.H}px`;
     const d = Math.min(devicePixelRatio || 1, 2);
@@ -54,8 +54,9 @@ export class Marker {
     c.fillStyle = '#071233'; c.fillRect(0, 0, 300, 300); c.drawImage(this.photo, p.x * iw - r, p.y * ih - r, r * 2, r * 2, 0, 0, 300, 300);
     c.lineWidth = 5; c.strokeStyle = 'rgba(5,14,38,.6)'; for (const col of ['rgba(5,14,38,.6)', '#fff']) { c.strokeStyle = col; c.beginPath(); c.moveTo(150, 96); c.lineTo(150, 204); c.moveTo(96, 150); c.lineTo(204, 150); c.stroke(); c.lineWidth = 2; }
 // Beside the point, on the side with more space, so neither the finger nor the corner is covered.
-    const [x, y] = this.toPx([p.x, p.y]), at = (v, size) => Math.min(size - 160, Math.max(10, v + (v > size / 2 ? -190 : 40)));
-    L.style.left = `${at(x, this.W)}px`; L.style.top = `${at(y, this.H)}px`;
+    // A wide photo scrolls sideways on phones: stay inside the part that is on screen.
+    const [x, y] = this.toPx([p.x, p.y]), at = (v, size, from = 0) => from + Math.min(size - 160, Math.max(10, v - from + (v - from > size / 2 ? -190 : 40)));
+    const host = this.el.parentElement; L.style.left = `${at(x, Math.min(this.W, host.clientWidth), host.scrollLeft)}px`; L.style.top = `${at(y, this.H)}px`;
   }
   destroy() { this.sizer.disconnect(); cancelAnimationFrame(this.raf); this.el.replaceChildren(); }
 }

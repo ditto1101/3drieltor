@@ -134,7 +134,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
     if (k === 'pano') {
       const p = S.pano, pts = p.corners.flatMap((c, i) => [{ x: c.u, y: c.top, pair: i * 2 + 1, label: t('Corner {n}, ceiling', { n: i + 1 }) }, { x: c.u, y: c.bottom, pair: i * 2, label: t('Corner {n}, floor', { n: i + 1 }) }]);
       pts.forEach((q) => { q.x = ((q.x % 1) + 1) % 1; });
-      marker = new Marker(host, { canvas: p.canvas, points: pts, padX: 0, padY: 0, onChange: () => { p.corners = [0, 1, 2, 3].map((i) => ({ u: pts[i * 2].x, top: pts[i * 2].y, bottom: pts[i * 2 + 1].y })); p.thumb = null; }, draw: (c, px) => {
+      marker = new Marker(host, { canvas: p.canvas, points: pts, padX: 0, padY: 0, minWidth: Math.min(720, innerHeight * 0.76), onChange: () => { p.corners = [0, 1, 2, 3].map((i) => ({ u: pts[i * 2].x, top: pts[i * 2].y, bottom: pts[i * 2 + 1].y })); p.thumb = null; }, draw: (c, px) => {
         // The order is left to right, wherever the first wall begins.
         const sorted = unwrap(p.corners); let m = null; try { m = { ...measureAs(sorted) }; } catch { /* points on top of each other */ }
         c.lineWidth = 1.5; c.strokeStyle = 'rgba(255,255,255,.65)'; for (const q of p.corners) { c.beginPath(); c.moveTo(...px([q.u, q.top])); c.lineTo(...px([q.u, q.bottom])); c.stroke(); }

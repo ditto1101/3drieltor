@@ -60,3 +60,23 @@ test('reads the proportions of a wall from its corners', () => {
     near(wallProportion({ corners, aspect: 4 / 3 }), real, 0.02, `${wall} unknown lens`);
   }
 });
+
+// Hand-held phones in 600 made-up rooms: tilted, off-centre, 13 to 26 mm lenses, every corner marked 0.5% of the photo off.
+test('hand-marked corners measure a room within a few percent', () => {
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32), between = (a, b) => a + (b - a) * rnd();
+  const noise = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+  const aspect = 4 / 3, out = [0, 0, 0], known = [], unknown = [];
+  while (known.length < 600) {
+    const room = { w: between(2.6, 6), l: between(2.6, 6), h: between(2.5, 3.2) }, focal = ([13, 14, 24, 26][Math.floor(rnd() * 4)] / 43.27) * Math.sqrt(1 + 1 / aspect ** 2);
+    const far = room.l - between(0.2, 0.6), x = room.w * between(0.25, 0.75);
+    const cam = perspectiveView({ pos: [x, between(1.3, 1.65), far], yaw: Math.atan2(room.w / 2 - x, far) * between(0.6, 1.1) + noise() * 0.03, pitch: noise() * 0.06 - 0.04, roll: noise() * 0.025, focal, aspect });
+    const corners = wallCorners('a', room).map((p) => { cam.project(...p, out); return [out[0] + noise() * 0.005, out[1] + noise() * 0.005 * aspect]; });
+    if (corners.flat().some((v) => v < -0.26 || v > 1.26)) continue; // the studio cannot mark corners that far outside
+    const off = (f) => Math.abs((wallProportion({ corners, aspect, focal: f }) * room.h) / room.w - 1);
+    known.push(off(focal)); unknown.push(off(null));
+  }
+  const at = (list, p) => list.sort((a, b) => a - b)[Math.floor(list.length * p)];
+  assert.ok(at(known, 0.5) < 0.02 && at(known, 0.9) < 0.05, `lens known: ${at(known, 0.5)}, ${at(known, 0.9)}`);
+  assert.ok(at(unknown, 0.5) < 0.025 && at(unknown, 0.9) < 0.09, `lens unknown: ${at(unknown, 0.5)}, ${at(unknown, 0.9)}`);
+});

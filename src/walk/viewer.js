@@ -1,0 +1,249 @@
+// The walkable room: loads a .glb made by src/recon and lets you move inside it.
+import { WebGLRenderer, Scene, PerspectiveCamera, OrthographicCamera, Color, Raycaster, Plane, Vector3, Vector2, Mesh, RingGeometry, MeshBasicMaterial, Group, CircleGeometry, LineSegments, BufferGeometry, Float32BufferAttribute, LineBasicMaterial, DoubleSide, SRGBColorSpace, NoToneMapping, MathUtils, WebGLRenderTarget } from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'meshoptimizer';
+import { Ground } from './ground.js';
+
+const EYE = 1.6, SPEED = 1.7, YOU = 0xffc53d;
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+
+export async function loadRoom(url, onProgress) {
+  const gltf = await loader.loadAsync(url, (e) => e.total && onProgress?.(e.loaded / e.total));
+  const info = gltf.parser.json.extras;
+  if (!info?.dims) throw new Error('This file is not a 3drieltor room.');
+  gltf.scene.traverse((o) => { if (o.isMesh) { o.material.map.anisotropy = 8; o.frustumCulled = o.name.length <= 7; } });
+  return { group: gltf.scene, info };
+}
+
+export function disposeRoom(group) {
+  group.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.map?.dispose(); o.material.dispose(); } });
+}
+
+export class Walk {
+  constructor(canvas, { onMove, onMode } = {}) {
+    this.canvas = canvas; this.onMove = onMove; this.onMode = onMode;
+    this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.outputColorSpace = SRGBColorSpace; this.renderer.toneMapping = NoToneMapping;
+    this.scene = new Scene(); this.scene.background = new Color(0x050e26);
+    this.camera = new PerspectiveCamera(72, 1, 0.05, 80);
+    this.me = { x: 1, z: 1, yaw: 0, pitch: 0 };
+    this.keys = new Set(); this.stick = [0, 0]; this.velocity = [0, 0]; this.route = [];
+    this.mode = 'walk'; this.orbit = { yaw: 0.6, pitch: 0.85, dist: 9 }; this.blend = 0;
+    this.dirty = true; this.last = 0; this.alive = true;
+    this.makeMarkers();
+    this.listen();
+    this.frame = this.frame.bind(this);
+    this.raf = requestAnimationFrame(this.frame);
+  }
+
+  makeMarkers() {
+    this.ring = new Mesh(new RingGeometry(0.15, 0.19, 48), new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, depthTest: false }));
+    this.ring.rotation.x = -Math.PI / 2; this.ring.visible = false; this.ring.renderOrder = 5;
+    this.you = new Group();
+    const dot = new Mesh(new CircleGeometry(0.16, 40), new MeshBasicMaterial({ color: YOU, depthTest: false }));
+    const cone = new Mesh(new CircleGeometry(0.95, 32, Math.PI / 2 - 0.55, 1.1), new MeshBasicMaterial({ color: YOU, transparent: true, opacity: 0.35, depthTest: false, side: DoubleSide }));
+    for (const m of [cone, dot]) { m.rotation.x = -Math.PI / 2; m.renderOrder = 6; }
+    this.you.add(cone, dot); this.you.visible = false;
+    this.scene.add(this.ring, this.you);
+  }
+
+  setRoom({ group, info }, start) {
+    if (this.room) { this.scene.remove(this.room, this.grid); this.grid.geometry.dispose(); this.grid.material.dispose(); }
+    this.room = group; this.info = info; this.dims = info.dims;
+    this.scene.add(group);
+    this.ground = new Ground(info.dims, info.grid);
+    const { w, l } = info.dims;
+    const lines = [];
+    for (let x = -4; x <= w + 4.01; x++) lines.push(x, -0.02, -4, x, -0.02, l + 4);
+    for (let z = -4; z <= l + 4.01; z++) lines.push(-4, -0.02, z, w + 4, -0.02, z);
+    const g = new BufferGeometry(); g.setAttribute('position', new Float32BufferAttribute(lines, 3));
+    this.grid = new LineSegments(g, new LineBasicMaterial({ color: 0x2f5bd0, transparent: true, opacity: 0.35 }));
+    this.scene.add(this.grid);
+    const shot = info.shots?.[0]?.pos ?? [w / 2, 1.5, l / 2];
+    const [x, z] = this.ground.nearestFree(start?.x ?? shot[0], start?.z ?? shot[2]);
+    this.me = { x, z, yaw: start?.yaw ?? this.longestView(x, z), pitch: -0.06 };
+    this.route = []; this.velocity = [0, 0];
+    this.orbit.dist = Math.max(w, l) * 1.75 + 1;
+    this.plan = this.drawPlan();
+    this.blend = this.mode === 'above' ? 1 : calm() ? 0 : 1;
+    this.poster = null;
+    this.wake();
+    this.report();
+  }
+
+  // Without a chosen start, look where the room is deepest.
+  longestView(x, z) {
+    const { w, l } = this.dims;
+    const d = [z, w - x, l - z, x];
+    return d.indexOf(Math.max(...d)) * (Math.PI / 2);
+  }
+
+  // One look from straight above, ceiling and lamps cut away: the picture used for the floor plan.
+  drawPlan() {
+    const { w, l } = this.dims, k = 420 / Math.max(w, l), W = Math.round(w * k), H = Math.round(l * k);
+    const cam = new OrthographicCamera(-w / 2, w / 2, l / 2, -l / 2, 0, 3);
+    cam.position.set(w / 2, 2.05, l / 2); cam.up.set(0, 0, -1); cam.lookAt(w / 2, 0, l / 2);
+    const target = new WebGLRenderTarget(W, H, { colorSpace: SRGBColorSpace });
+    const hidden = [this.ring, this.you, this.grid].map((o) => [o, o.visible]); hidden.forEach(([o]) => { o.visible = false; });
+    this.renderer.setRenderTarget(target); this.renderer.render(this.scene, cam);
+    const px = new Uint8Array(W * H * 4); this.renderer.readRenderTargetPixels(target, 0, 0, W, H, px);
+    this.renderer.setRenderTarget(null); target.dispose(); hidden.forEach(([o, v]) => { o.visible = v; });
+    const c = Object.assign(document.createElement('canvas'), { width: W, height: H }), ctx = c.getContext('2d'), im = ctx.createImageData(W, H);
+    for (let y = 0; y < H; y++) im.data.set(px.subarray((H - 1 - y) * W * 4, (H - y) * W * 4), y * W * 4);
+    ctx.putImageData(im, 0, 0);
+    return c;
+  }
+
+  listen() {
+    const c = this.canvas, on = (t, e, f, o) => { t.addEventListener(e, f, o); this.off.push(() => t.removeEventListener(e, f, o)); };
+    this.off = [];
+    const pointers = new Map(); let moved = 0, pinch = 0;
+    on(c, 'pointerdown', (e) => { c.setPointerCapture(e.pointerId); pointers.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; pinch = 0; c.focus({ preventScroll: true }); this.wake(); });
+    on(c, 'pointermove', (e) => {
+      const p = pointers.get(e.pointerId);
+      if (!p) { if (e.pointerType === 'mouse') this.hover(e); return; }
+      const dx = e.clientX - p[0], dy = e.clientY - p[1];
+      pointers.set(e.pointerId, [e.clientX, e.clientY]);
+      if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+        if (pinch) this.zoom((pinch - d) * 3);
+        pinch = d; moved = 99; return;
+      }
+      moved += Math.abs(dx) + Math.abs(dy);
+      const k = this.camera.fov / c.clientHeight * (Math.PI / 180);
+      if (this.mode === 'above') { this.orbit.yaw -= dx * 0.006; this.orbit.pitch = MathUtils.clamp(this.orbit.pitch + dy * 0.005, 0.25, 1.5); }
+      else { this.me.yaw -= dx * k * 1.15; this.me.pitch = MathUtils.clamp(this.me.pitch + dy * k * 1.15, -1.25, 1.1); this.turnTo = null; }
+      this.ring.visible = false; this.wake();
+    });
+    const up = (e) => { if (pointers.delete(e.pointerId) && moved < 7 && e.type === 'pointerup') this.tap(e); this.wake(); };
+    on(c, 'pointerup', up); on(c, 'pointercancel', up);
+    on(c, 'pointerleave', () => { this.ring.visible = false; this.wake(); });
+    on(c, 'wheel', (e) => { e.preventDefault(); this.zoom(e.deltaY); }, { passive: false });
+    const names = { ArrowUp: 'f', KeyW: 'f', ArrowDown: 'b', KeyS: 'b', KeyA: 'l', KeyD: 'r', ArrowLeft: 'tl', ArrowRight: 'tr', KeyQ: 'tl', KeyE: 'tr' };
+    on(window, 'keydown', (e) => {
+      if (e.target.closest?.('input,textarea,select,[contenteditable]') || e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = names[e.code]; if (!k) return;
+      e.preventDefault(); this.keys.add(k); this.route = []; this.wake();
+    });
+    on(window, 'keyup', (e) => { this.keys.delete(names[e.code]); });
+    on(window, 'blur', () => this.keys.clear());
+    this.sizer = new ResizeObserver(() => this.resize()); this.sizer.observe(c);
+  }
+
+  resize() {
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    if (!w || !h) return;
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    // Keep a comfortable horizontal view on tall phone screens.
+    this.camera.fov = MathUtils.clamp(2 * Math.atan(Math.tan(0.72) / Math.max(this.camera.aspect, 0.62)) * (180 / Math.PI), 58, 88);
+    this.camera.updateProjectionMatrix(); this.wake();
+  }
+
+  pickFloor(e) {
+    const r = this.canvas.getBoundingClientRect(), ray = (this.ray ??= new Raycaster());
+    ray.setFromCamera(new Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2), this.camera);
+    const p = ray.ray.intersectPlane((this.floorPlane ??= new Plane(new Vector3(0, 1, 0), 0)), new Vector3());
+    if (!p || !this.dims || p.x < 0 || p.z < 0 || p.x > this.dims.w || p.z > this.dims.l) return null;
+    return p;
+  }
+  hover(e) {
+    const p = this.pickFloor(e);
+    this.ring.visible = !!p;
+    if (p) { this.ring.position.set(p.x, 0.01, p.z); this.ring.material.opacity = this.ground.free(p.x, p.z) ? 0.9 : 0.35; }
+    this.canvas.style.cursor = p ? 'pointer' : 'grab';
+    this.wake();
+  }
+  tap(e) {
+    const p = this.pickFloor(e);
+    if (!p) return;
+    if (this.mode === 'above') { this.setMode('walk'); this.placeAt(p.x, p.z); return; }
+    this.walkTo(p.x, p.z);
+  }
+  zoom(delta) {
+    if (this.mode === 'above') this.orbit.dist = MathUtils.clamp(this.orbit.dist * (1 + delta * 0.001), 3, 30);
+    else { const s = MathUtils.clamp(-delta * 0.004, -0.5, 0.5); this.nudge = [(this.nudge?.[0] ?? 0) + Math.sin(this.me.yaw) * s, (this.nudge?.[1] ?? 0) - Math.cos(this.me.yaw) * s]; this.route = []; }
+    this.wake();
+  }
+
+  walkTo(x, z) { if (!this.ground) return; this.route = this.ground.path(this.me.x, this.me.z, x, z); this.wake(); }
+  placeAt(x, z) { [this.me.x, this.me.z] = this.ground.nearestFree(x, z); this.route = []; this.wake(); this.report(); }
+  lookAt(yaw) { this.turnTo = yaw; this.wake(); }
+  setMode(mode) { if (mode === this.mode) return; this.mode = mode; this.ring.visible = false; this.canvas.style.cursor = 'grab'; if (calm()) this.blend = mode === 'above' ? 1 : 0; this.onMode?.(mode); this.wake(); }
+  setStick(x, y) { this.stick = [x, y]; if (x || y) this.route = []; this.wake(); }
+  wake() { this.dirty = true; }
+
+  step(dt) {
+    const me = this.me, k = this.keys;
+    const turn = (k.has('tr') ? 1 : 0) - (k.has('tl') ? 1 : 0);
+    if (turn) { me.yaw += turn * dt * 1.7; this.turnTo = null; }
+    let f = (k.has('f') ? 1 : 0) - (k.has('b') ? 1 : 0) - this.stick[1], s = (k.has('r') ? 1 : 0) - (k.has('l') ? 1 : 0) + this.stick[0];
+    const n = Math.hypot(f, s); if (n > 1) { f /= n; s /= n; }
+    let vx = (Math.sin(me.yaw) * f + Math.cos(me.yaw) * s) * SPEED, vz = (-Math.cos(me.yaw) * f + Math.sin(me.yaw) * s) * SPEED;
+    if (this.route.length) {
+      const [tx, tz] = this.route[0], dx = tx - me.x, dz = tz - me.z, d = Math.hypot(dx, dz);
+      if (d < 0.06) this.route.shift();
+      else { const v = Math.min(SPEED * 1.15, (this.route.length > 1 ? 9 : d * 4) + 0.15); vx = (dx / d) * v; vz = (dz / d) * v; }
+    }
+    const ease = 1 - Math.exp(-dt * 9);
+    this.velocity[0] += (vx - this.velocity[0]) * ease; this.velocity[1] += (vz - this.velocity[1]) * ease;
+    let mx = this.velocity[0] * dt, mz = this.velocity[1] * dt;
+    if (this.nudge) { const e = 1 - Math.exp(-dt * 10); mx += this.nudge[0] * e; mz += this.nudge[1] * e; this.nudge = this.nudge.map((v) => v * (1 - e)); if (Math.hypot(...this.nudge) < 0.005) this.nudge = null; }
+    let moving = Math.hypot(mx, mz) > 1e-4;
+    if (moving) {
+      const [x, z] = this.ground.slide(me.x, me.z, mx, mz);
+      if (this.route.length && Math.hypot(x - me.x, z - me.z) < 1e-5) this.route = [];
+      me.x = x; me.z = z;
+    }
+    if (this.turnTo != null) {
+      const d = Math.atan2(Math.sin(this.turnTo - me.yaw), Math.cos(this.turnTo - me.yaw));
+      me.yaw += d * (1 - Math.exp(-dt * 7)); me.pitch += (-0.05 - me.pitch) * (1 - Math.exp(-dt * 7));
+      if (Math.abs(d) < 0.003) this.turnTo = null; else moving = true;
+    }
+    const goal = this.mode === 'above' ? 1 : 0;
+    if (Math.abs(goal - this.blend) > 0.0005) { this.blend += (goal - this.blend) * (1 - Math.exp(-dt * 3.4)); moving = true; } else this.blend = goal;
+    return moving || turn || this.route.length || this.nudge || n > 0;
+  }
+
+  pose() {
+    const { me, dims, orbit, camera } = this, t = this.blend * this.blend * (3 - 2 * this.blend);
+    const eye = Math.min(EYE, dims.h - 0.25);
+    const inside = new Vector3(me.x, eye, me.z);
+    const dir = new Vector3(Math.sin(me.yaw) * Math.cos(me.pitch), Math.sin(me.pitch), -Math.cos(me.yaw) * Math.cos(me.pitch));
+    if (t <= 0) { camera.position.copy(inside); camera.up.set(0, 1, 0); camera.lookAt(inside.clone().add(dir)); }
+    else {
+      const c = new Vector3(dims.w / 2, dims.h * 0.25, dims.l / 2);
+      const o = c.clone().add(new Vector3(Math.sin(orbit.yaw) * Math.cos(orbit.pitch), Math.sin(orbit.pitch), Math.cos(orbit.yaw) * Math.cos(orbit.pitch)).multiplyScalar(orbit.dist * Math.max(1, 0.9 / camera.aspect)));
+      camera.position.lerpVectors(inside, o, t); camera.up.set(0, 1, 0);
+      camera.lookAt(inside.clone().add(dir.multiplyScalar(2)).lerp(c, Math.min(1, t * 1.6)));
+    }
+    this.you.visible = t > 0.25; this.you.position.set(me.x, 0.03, me.z); this.you.rotation.y = -me.yaw;
+    this.you.scale.setScalar(MathUtils.smoothstep(t, 0.2, 0.7) || 0.001);
+  }
+
+  frame(now) {
+    if (!this.alive) return;
+    this.raf = requestAnimationFrame(this.frame);
+    const dt = Math.min(0.05, (now - this.last) / 1000 || 0.016); this.last = now;
+    if (!this.dirty || !this.room || document.hidden) return;
+    const busy = this.step(dt);
+    this.pose();
+    this.renderer.render(this.scene, this.camera);
+    this.report();
+    this.dirty = !!busy; // nothing moves: stop drawing, save the battery
+  }
+
+  report() {
+    const { me, dims } = this;
+    if (dims) this.onMove?.({ x: me.x, z: me.z, yaw: Math.atan2(Math.sin(me.yaw), Math.cos(me.yaw)), dims, route: this.route, toWall: { a: me.z, b: dims.w - me.x, c: dims.l - me.z, d: me.x } });
+  }
+
+  snapshot(type = 'image/jpeg', quality = 0.85) { this.pose(); this.renderer.render(this.scene, this.camera); return new Promise((r) => this.canvas.toBlob(r, type, quality)); }
+
+  destroy() {
+    this.alive = false; cancelAnimationFrame(this.raf); this.off.forEach((f) => f()); this.sizer.disconnect();
+    if (this.room) disposeRoom(this.room);
+    this.renderer.dispose(); this.renderer.forceContextLoss();
+  }
+}

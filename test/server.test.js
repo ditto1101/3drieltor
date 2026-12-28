@@ -1,0 +1,147 @@
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, mkdir, writeFile, readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { sqliteStore } from '../server/store.mjs';
+import { createApp } from '../server/app.mjs';
+
+let dir, store, app, base;
+before(async () => {
+  dir = await mkdtemp(join(tmpdir(), '3dr-'));
+  await mkdir(join(dir, 'site')); await writeFile(join(dir, 'site/index.html'), '<h1>site</h1>'); await writeFile(join(dir, 'secret.txt'), 'no');
+  store = sqliteStore(join(dir, 'data'));
+  app = createApp({ store, site: join(dir, 'site'), origins: ['https://good.example'], rounds: 1000, signUpsPerHour: 14 });
+  await new Promise((r) => app.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${app.address().port}`;
+});
+after(async () => { app.closeAllConnections(); app.close(); store.close(); await rm(dir, { recursive: true }); });
+
+const call = async (method, path, { token, body, type, raw } = {}) => {
+  const r = await fetch(base + path, { method, headers: { ...(token && { authorization: `Bearer ${token}` }), ...((body || raw) && { 'content-type': type ?? 'application/json' }) }, body: raw ?? (body && JSON.stringify(body)) });
+  return { status: r.status, headers: r.headers, data: r.headers.get('content-type')?.includes('json') ? await r.json() : await r.text() };
+};
+const account = async (email, role) => {
+  const { data } = await call('POST', '/api/register', { body: { name: 'Test Person', email, password: 'long-enough' } });
+  if (role) store.saveUser({ ...store.userById(data.user.id), role });
+  return data;
+};
+const jpeg = () => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 1)]);
+const glb = () => Buffer.concat([Buffer.from('glTF'), Buffer.alloc(200, 2)]);
+const upload = async (token, raw, type) => (await call('POST', '/api/files', { token, raw, type })).data.id;
+const homeFor = async (token, extra) => ({
+  title: 'Sunny flat near the park', city: 'Tashkent', district: 'Yunusabad', about: 'Two bright rooms, quiet yard, metro in five minutes.', phone: '+998 90 123 45 67',
+  price: 450, bedrooms: 2, area: 64, floor: 3, floors: 9, furnished: true, pets: false, cover: await upload(token, jpeg(), 'image/jpeg'),
+  rooms: [{ name: 'Living room', model: await upload(token, glb(), 'model/gltf-binary'), dims: { w: 4, l: 5, h: 2.7 }, coverage: 0.9, start: { x: 1, z: 1, yaw: 0 } }], ...extra,
+});
+
+test('a home is public only after an administrator approves it', async () => {
+  const owner = await account('owner@x.uz'), other = await account('other@x.uz'), boss = await account('boss@x.uz', 'admin');
+  const made = await call('POST', '/api/homes', { token: owner.token, body: await homeFor(owner.token) });
+  assert.equal(made.status, 200); assert.equal(made.data.status, 'pending');
+  const id = made.data.id;
+  assert.equal((await call('GET', '/api/homes')).data.length, 0);
+  assert.equal((await call('GET', `/api/homes/${id}`)).status, 404);
+  assert.equal((await call('GET', `/api/homes/${id}`, { token: other.token })).status, 404);
+  assert.equal((await call('GET', `/api/homes/${id}`, { token: owner.token })).status, 200);
+  assert.equal((await call('GET', '/api/desk', { token: owner.token })).status, 403);
+  for (const token of [owner.token, other.token]) assert.equal((await call('POST', `/api/homes/${id}/review`, { token, body: { approve: true } })).status, 403);
+  assert.equal((await call('POST', `/api/homes/${id}/review`, { token: boss.token, body: { approve: false } })).status, 422);
+  const no = await call('POST', `/api/homes/${id}/review`, { token: boss.token, body: { approve: false, reason: 'Show the kitchen too.' } });
+  assert.equal(no.data.status, 'rejected');
+  assert.equal((await call('GET', '/api/mine', { token: owner.token })).data[0].reason, 'Show the kitchen too.');
+  await call('POST', `/api/homes/${id}/review`, { token: boss.token, body: { approve: true } });
+  const list = (await call('GET', '/api/homes')).data;
+  assert.equal(list.length, 1);
+  assert.ok(!JSON.stringify(list).includes('123 45 67'), 'phone must not be in the public list');
+  assert.ok(!('phone' in (await call('GET', `/api/homes/${id}`)).data));
+  assert.equal((await call('GET', `/api/homes/${id}/contact`)).status, 401);
+  assert.equal((await call('GET', `/api/homes/${id}/contact`, { token: other.token })).data.phone, '+998 90 123 45 67');
+  // An edit has to be approved again.
+  assert.equal((await call('PUT', `/api/homes/${id}`, { token: other.token, body: await homeFor(other.token) })).status, 404);
+  const edited = await call('PUT', `/api/homes/${id}`, { token: owner.token, body: await homeFor(owner.token, { price: 500 }) });
+  assert.equal(edited.data.status, 'pending');
+  assert.equal((await call('GET', '/api/homes')).data.length, 0);
+  assert.equal((await call('DELETE', `/api/homes/${id}`, { token: other.token })).status, 404);
+  assert.equal((await call('DELETE', `/api/homes/${id}`, { token: owner.token })).status, 200);
+});
+
+test('nobody can grant themselves the administrator role or skip the queue', async () => {
+  const r = await call('POST', '/api/register', { body: { name: 'Sly One', email: 'sly@x.uz', password: 'long-enough', role: 'admin' } });
+  assert.equal(r.data.user.role, 'user');
+  const made = await call('POST', '/api/homes', { token: r.data.token, body: await homeFor(r.data.token, { status: 'approved', approvedAt: 1, ownerId: 'x' }) });
+  assert.equal(made.data.status, 'pending'); assert.equal(made.data.ownerId, r.data.user.id);
+});
+
+test('a home cannot use files that belong to somebody else', async () => {
+  const a = await account('fa@x.uz'), b = await account('fb@x.uz');
+  const stolen = await homeFor(a.token);
+  assert.equal((await call('POST', '/api/homes', { token: b.token, body: stolen })).status, 422);
+});
+
+test('accounts: duplicate email, wrong password, sign out', async () => {
+  const a = await account('acc@x.uz');
+  assert.equal((await call('POST', '/api/register', { body: { name: 'Again', email: 'ACC@x.uz', password: 'long-enough' } })).status, 409);
+  assert.equal((await call('POST', '/api/sign-in', { body: { email: 'acc@x.uz', password: 'wrong-one' } })).status, 401);
+  assert.equal((await call('POST', '/api/sign-in', { body: { email: 'nobody@x.uz', password: 'wrong-one' } })).data.error, 'The email or password is not right.');
+  const ok = await call('POST', '/api/sign-in', { body: { email: 'acc@x.uz', password: 'long-enough' } });
+  assert.equal((await call('GET', '/api/me', { token: ok.data.token })).data.user.email, 'acc@x.uz');
+  assert.ok(!JSON.stringify(ok.data).includes('$'), 'no password hash in answers');
+  await call('POST', '/api/sign-out', { token: ok.data.token });
+  assert.equal((await call('GET', '/api/me', { token: ok.data.token })).data.user, null);
+  assert.equal((await call('GET', '/api/me', { token: a.token })).data.user.email, 'acc@x.uz');
+});
+
+test('guessing a password is slowed down', async () => {
+  await account('slow@x.uz');
+  const codes = [];
+  for (let i = 0; i < 12; i++) codes.push((await call('POST', '/api/sign-in', { body: { email: 'slow@x.uz', password: `guess-${i}` } })).status);
+  assert.equal(codes.at(-1), 429);
+});
+
+test('uploads: only real pictures and rooms, only when signed in', async () => {
+  const a = await account('up@x.uz');
+  assert.equal((await call('POST', '/api/files', { raw: jpeg(), type: 'image/jpeg' })).status, 401);
+  assert.equal((await call('POST', '/api/files', { token: a.token, raw: Buffer.from('<script>alert(1)</script>'), type: 'text/html' })).status, 415);
+  assert.equal((await call('POST', '/api/files', { token: a.token, raw: Buffer.from('<script>alert(1)</script>'), type: 'image/jpeg' })).status, 415);
+  const id = await upload(a.token, jpeg(), 'image/jpeg');
+  const f = await fetch(`${base}/files/${id}`);
+  assert.equal(f.headers.get('content-type'), 'image/jpeg'); assert.equal(f.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal((await f.arrayBuffer()).byteLength, 204);
+  const big = await fetch(`${base}/api/files`, { method: 'POST', headers: { authorization: `Bearer ${a.token}`, 'content-type': 'image/jpeg' }, body: Buffer.alloc(21 * 1024 * 1024) }).then((r) => r.status, () => 413);
+  assert.equal(big, 413);
+});
+
+test('deleting a home deletes its files, and stray uploads are swept', async () => {
+  const a = await account('del@x.uz');
+  const before = (await readdir(join(dir, 'data/files'))).length;
+  const h = (await call('POST', '/api/homes', { token: a.token, body: await homeFor(a.token) })).data;
+  await upload(a.token, jpeg(), 'image/jpeg');
+  await store.sweep(Date.now());
+  assert.equal((await readdir(join(dir, 'data/files'))).length, before + 3, 'fresh uploads stay');
+  await call('DELETE', `/api/homes/${h.id}`, { token: a.token });
+  assert.equal((await readdir(join(dir, 'data/files'))).length, before + 1);
+  await store.sweep(Date.now() + 3 * 86400000);
+  assert.ok((await readdir(join(dir, 'data/files'))).length <= before);
+});
+
+test('bad homes are refused with a hint per field', async () => {
+  const a = await account('bad@x.uz');
+  const r = await call('POST', '/api/homes', { token: a.token, body: await homeFor(a.token, { title: 'x', price: -5, floors: 1, floor: 4, rooms: [] }) });
+  assert.equal(r.status, 422);
+  assert.deepEqual(Object.keys(r.data.fields).sort(), ['floors', 'price', 'rooms', 'title']);
+  assert.equal((await call('POST', '/api/homes', { token: a.token, raw: '{bad', type: 'application/json' })).status, 400);
+});
+
+test('the site is served, files outside it are not', async () => {
+  assert.equal((await call('GET', '/')).data, '<h1>site</h1>');
+  for (const p of ['/../secret.txt', '/%2e%2e/secret.txt', '/..%2fsecret.txt', '/files/..%2f3drieltor.db', '/files/../3drieltor.db']) assert.notEqual((await call('GET', p)).status, 200, p);
+  assert.equal((await fetch(base + '/api/homes', { headers: { origin: 'https://good.example' } })).headers.get('access-control-allow-origin'), 'https://good.example');
+  assert.equal((await fetch(base + '/api/homes', { headers: { origin: 'https://evil.example' } })).headers.get('access-control-allow-origin'), null);
+});
+
+test('one address cannot create accounts without end', async () => {
+  let last;
+  for (let i = 0; i < 5; i++) last = await call('POST', '/api/register', { body: { name: 'Robot', email: `robot${i}@x.uz`, password: 'long-enough' } });
+  assert.equal(last.status, 429);
+});

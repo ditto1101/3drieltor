@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+server/data/
+public/_try/
+try.html
+.DS_Store

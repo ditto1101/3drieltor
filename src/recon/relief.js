@@ -1,0 +1,151 @@
+// Turns furniture (everything in front of the bare room) into real geometry you can walk around.
+import { rayToBox } from './room.js';
+import { sample } from './depth.js';
+
+export function buildRelief(shot, dims, others = []) {
+  const { view, ratio, image } = shot;
+  const pano = view.type === 'panorama';
+  const gw = pano ? 840 : 420, gh = pano ? 420 : Math.round(420 / view.aspect);
+  const n = gw * gh;
+  const r = new Float32Array(n), P = new Float32Array(n * 3), keep = new Uint8Array(n);
+  const uv = [0, 0, 0];
+  for (let y = 0, i = 0; y < gh; y++) {
+    for (let x = 0; x < gw; x++, i++) {
+      const u = (x + 0.5) / gw, v = (y + 0.5) / gh;
+      const k = sample(ratio, u, v, pano);
+      const ray = view.ray(u, v);
+      const box = rayToBox(view.pos, ray, dims);
+      r[i] = k;
+      for (let a = 0; a < 3; a++) P[i * 3 + a] = view.pos[a] + ray[a] * box * k;
+      if (ratio.mask[Math.min(ratio.h - 1, (v * ratio.h) | 0) * ratio.w + Math.min(ratio.w - 1, (u * ratio.w) | 0)] && !betterSeen(P[i * 3], P[i * 3 + 1], P[i * 3 + 2])) keep[i] = 1;
+    }
+  }
+  // With several photos each object is modelled once, by the photo that shows it best.
+  function betterSeen(x, y, z) {
+    if (!others.length) return false;
+    const mine = quality(shot, x, y, z);
+    return others.some((o) => o !== shot && quality(o, x, y, z) > mine * 1.02);
+  }
+  function quality(s, x, y, z) {
+    if (!s.view.project(x, y, z, uv)) return 0;
+    const edge = Math.min(1, Math.min(uv[0], 1 - uv[0], uv[1], 1 - uv[1]) * 8);
+    return (s.view.pixelsPerRadian(s.image.w) * edge) / Math.hypot(x - s.view.pos[0], y - s.view.pos[1], z - s.view.pos[2]);
+  }
+
+  const index = new Int32Array(n).fill(-1);
+  const pos = [], tex = [], tri = [];
+  const add = (i, u) => { pos.push(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]); tex.push(u, (((i / gw) | 0) + 0.5) / gh); return pos.length / 3 - 1; };
+  const vertex = (i) => (index[i] < 0 ? (index[i] = add(i, ((i % gw) + 0.5) / gw)) : index[i]);
+  // Where the panorama wraps, texture coordinates run past 1 instead of jumping back to 0.
+  const beyond = new Map();
+  const wrapped = (i) => { if (!beyond.has(i)) beyond.set(i, add(i, 1 + ((i % gw) + 0.5) / gw)); return beyond.get(i); };
+  // A jump in depth is the edge of an object, not a surface: no triangle is stretched across it.
+  const joined = (...c) => { let lo = Infinity, hi = 0; for (const i of c) { if (!keep[i]) return false; lo = Math.min(lo, r[i]); hi = Math.max(hi, r[i]); } return hi / lo < 1.08; };
+  for (let y = 0; y < gh - 1; y++) {
+    for (let x = 0; x < (pano ? gw : gw - 1); x++) {
+      const last = x === gw - 1;
+      const a = y * gw + x, b = y * gw + ((x + 1) % gw), c = a + gw, d = b + gw;
+      const B = last ? wrapped : vertex;
+      if (joined(a, b, c, d)) tri.push(vertex(a), vertex(c), B(b), B(b), vertex(c), B(d));
+      else if (joined(a, b, c)) tri.push(vertex(a), vertex(c), B(b));
+      else if (joined(b, c, d)) tri.push(B(b), vertex(c), B(d));
+      else if (joined(a, b, d)) tri.push(vertex(a), B(d), B(b));
+      else if (joined(a, c, d)) tri.push(vertex(a), vertex(c), B(d));
+    }
+  }
+  const mesh = dropSpecks({ positions: new Float32Array(pos), uvs: new Float32Array(tex), indices: new Uint32Array(tri) });
+  smoothOutline(mesh, view);
+  return mesh;
+}
+
+// The grid leaves a saw-tooth outline. Outline points slide along the photo, so colour stays true.
+function smoothOutline(mesh, view, rounds = 6) {
+  const { indices, uvs, positions } = mesh, N = positions.length / 3;
+  const count = new Map();
+  for (let i = 0; i < indices.length; i += 3) for (let k = 0; k < 3; k++) {
+    const a = indices[i + k], b = indices[i + ((k + 1) % 3)], key = Math.min(a, b) * N + Math.max(a, b);
+    count.set(key, (count.get(key) ?? 0) + 1);
+  }
+  const near = new Map();
+  for (const [key, c] of count) {
+    if (c > 1) continue;
+    const a = Math.floor(key / N), b = key % N;
+    (near.get(a) ?? near.set(a, []).get(a)).push(b); (near.get(b) ?? near.set(b, []).get(b)).push(a);
+  }
+  const outline = [...near].filter(([, l]) => l.length === 2);
+  const dist = new Map(outline.map(([v]) => [v, Math.hypot(positions[v * 3] - view.pos[0], positions[v * 3 + 1] - view.pos[1], positions[v * 3 + 2] - view.pos[2])]));
+  for (let round = 0; round < rounds; round++) {
+    const moved = outline.map(([v, [a, b]]) => [v, 0.5 * uvs[v * 2] + 0.25 * (uvs[a * 2] + uvs[b * 2]), 0.5 * uvs[v * 2 + 1] + 0.25 * (uvs[a * 2 + 1] + uvs[b * 2 + 1]), 0.5 * dist.get(v) + 0.25 * ((dist.get(a) ?? dist.get(v)) + (dist.get(b) ?? dist.get(v)))]);
+    for (const [v, u, t, d] of moved) { uvs[v * 2] = u; uvs[v * 2 + 1] = t; dist.set(v, d); }
+  }
+  for (const [v] of outline) {
+    const ray = view.ray(uvs[v * 2], uvs[v * 2 + 1]), d = dist.get(v);
+    for (let k = 0; k < 3; k++) positions[v * 3 + k] = view.pos[k] + ray[k] * d;
+  }
+}
+
+// Removes tiny floating crumbs left by depth noise.
+function dropSpecks(mesh, minTriangles = 60) {
+  const n = mesh.positions.length / 3;
+  const parent = new Int32Array(n).map((_, i) => i);
+  const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const { indices } = mesh;
+  for (let i = 0; i < indices.length; i += 3) { const a = find(indices[i]); parent[find(indices[i + 1])] = a; parent[find(indices[i + 2])] = a; }
+  const size = new Int32Array(n);
+  for (let i = 0; i < indices.length; i += 3) size[find(indices[i])]++;
+  const map = new Int32Array(n).fill(-1);
+  const pos = [], uv = [], tri = [];
+  for (let i = 0; i < indices.length; i += 3) {
+    if (size[find(indices[i])] < minTriangles) continue;
+    for (let k = 0; k < 3; k++) {
+      const v = indices[i + k];
+      if (map[v] < 0) { map[v] = pos.length / 3; pos.push(mesh.positions[v * 3], mesh.positions[v * 3 + 1], mesh.positions[v * 3 + 2]); uv.push(mesh.uvs[v * 2], mesh.uvs[v * 2 + 1]); }
+      tri.push(map[v]);
+    }
+  }
+  return { positions: new Float32Array(pos), uvs: new Float32Array(uv), indices: new Uint32Array(tri) };
+}
+
+// Paints everything the relief does not use with a flat tone: the file gets much smaller.
+export function trimTexture(shot, maxWidth) {
+  const { image, ratio, view } = shot;
+  const pano = view.type === 'panorama';
+  const w = Math.min(maxWidth, image.w), h = Math.round((w * image.h) / image.w);
+  const B = 16, bw = Math.ceil(w / B), bh = Math.ceil(h / B);
+  const used = new Uint8Array(bw * bh);
+  for (let y = 0; y < ratio.h; y++) for (let x = 0; x < ratio.w; x++) {
+    if (!ratio.mask[y * ratio.w + x]) continue;
+    const bx = Math.min(bw - 1, ((x / ratio.w) * bw) | 0), by = Math.min(bh - 1, ((y / ratio.h) * bh) | 0);
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const X = pano ? (bx + dx + bw) % bw : bx + dx, Y = by + dy;
+      if (X >= 0 && X < bw && Y >= 0 && Y < bh) used[Y * bw + X] = 1;
+    }
+  }
+  const data = new Uint8ClampedArray(w * h * 4);
+  const same = w === image.w;
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i += 4) {
+    data[i + 3] = 255;
+    if (!used[((y / B) | 0) * bw + ((x / B) | 0)]) { data[i] = 96; data[i + 1] = 100; data[i + 2] = 110; continue; }
+    if (same) { data[i] = image.data[i]; data[i + 1] = image.data[i + 1]; data[i + 2] = image.data[i + 2]; continue; }
+    const sx = Math.min(image.w - 1, ((x + 0.5) * image.w / w) | 0), sy = Math.min(image.h - 1, ((y + 0.5) * image.h / h) | 0), j = (sy * image.w + sx) * 4;
+    data[i] = image.data[j]; data[i + 1] = image.data[j + 1]; data[i + 2] = image.data[j + 2];
+  }
+  return { w, h, data };
+}
+
+// Floor plan of what blocks your way, in 10 cm cells: 1 = furniture.
+export function occupancy(meshes, dims, cell = 0.1) {
+  const nx = Math.ceil(dims.w / cell), nz = Math.ceil(dims.l / cell);
+  const hits = new Uint16Array(nx * nz);
+  for (const m of meshes) {
+    for (let i = 0; i < m.indices.length; i += 3) {
+      const [a, b, c] = [m.indices[i] * 3, m.indices[i + 1] * 3, m.indices[i + 2] * 3];
+      const y = (m.positions[a + 1] + m.positions[b + 1] + m.positions[c + 1]) / 3;
+      if (y < 0.18 || y > 1.85) continue;
+      const x = (m.positions[a] + m.positions[b] + m.positions[c]) / 3, z = (m.positions[a + 2] + m.positions[b + 2] + m.positions[c + 2]) / 3;
+      const cx = Math.floor(x / cell), cz = Math.floor(z / cell);
+      if (cx >= 0 && cz >= 0 && cx < nx && cz < nz) hits[cz * nx + cx]++;
+    }
+  }
+  return { cell, nx, nz, cells: Array.from(hits, (v) => (v >= 3 ? 1 : 0)) };
+}

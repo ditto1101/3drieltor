@@ -1,0 +1,251 @@
+// Depth from a neural network is only relative. The room is measured, so we can pin that relative
+// depth to metres: walls, floor and ceiling have a known distance along every ray, and whatever
+// is clearly in front of them is furniture.
+import { perspectiveView } from './views.js';
+import { rayToBox } from './room.js';
+import { rng, dot } from './solve.js';
+
+const DEG = Math.PI / 180;
+const TILE = 518; // native input size of Depth Anything V2
+
+export const smoothstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+// Bilinear read of a one-channel map; u wraps for panoramas.
+export function sample(map, u, v, wrap = false) {
+  const { w, h, data } = map;
+  const x = u * w - 0.5, y = Math.min(h - 1, Math.max(0, v * h - 0.5));
+  let x0 = Math.floor(x), x1 = x0 + 1;
+  const fx = x - x0;
+  if (wrap) { x0 = (x0 + w) % w; x1 = (x1 + w) % w; } else { x0 = Math.min(w - 1, Math.max(0, x0)); x1 = Math.min(w - 1, Math.max(0, x1)); }
+  const y0 = Math.floor(y), y1 = Math.min(h - 1, y0 + 1), fy = y - y0;
+  return (data[y0 * w + x0] * (1 - fx) + data[y0 * w + x1] * fx) * (1 - fy) + (data[y1 * w + x0] * (1 - fx) + data[y1 * w + x1] * fx) * fy;
+}
+
+export function sampleColor(img, u, v, wrap, out) {
+  const { w, h, data } = img;
+  const x = u * w - 0.5, y = Math.min(h - 1, Math.max(0, v * h - 0.5));
+  let x0 = Math.floor(x), x1 = x0 + 1;
+  const fx = x - x0;
+  if (wrap) { x0 = (x0 + w) % w; x1 = (x1 + w) % w; } else { x0 = Math.min(w - 1, Math.max(0, x0)); x1 = Math.min(w - 1, Math.max(0, x1)); }
+  const y0 = Math.floor(y), y1 = Math.min(h - 1, y0 + 1), fy = y - y0;
+  const a = (y0 * w + x0) * 4, b = (y0 * w + x1) * 4, c = (y1 * w + x0) * 4, d = (y1 * w + x1) * 4;
+  const wa = (1 - fx) * (1 - fy), wb = fx * (1 - fy), wc = (1 - fx) * fy, wd = fx * fy;
+  for (let k = 0; k < 3; k++) out[k] = data[a + k] * wa + data[b + k] * wb + data[c + k] * wc + data[d + k] * wd;
+}
+
+// A panorama is looked at through several ordinary "windows", which is what the network knows.
+export function depthTiles(view, image) {
+  if (view.type === 'photo') return [{ view, image }];
+  const tiles = [];
+  const add = (yaw, pitch, fov) => tiles.push(perspectiveView({ pos: view.pos, yaw: view.yaw + yaw * DEG, pitch: pitch * DEG, focal: 0.5 / Math.tan((fov / 2) * DEG), aspect: 1 }));
+  for (let y = 0; y < 360; y += 45) add(y, -12, 95);
+  for (let y = 22.5; y < 360; y += 90) add(y, -48, 95);
+  return tiles.map((t) => ({ view: t, image: renderTile(view, image, t) }));
+}
+
+function renderTile(view, image, tile) {
+  const data = new Uint8ClampedArray(TILE * TILE * 4);
+  const uv = [0, 0, 0], c = [0, 0, 0];
+  for (let y = 0, i = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++, i += 4) {
+      const d = tile.ray((x + 0.5) / TILE, (y + 0.5) / TILE);
+      view.project(tile.pos[0] + d[0], tile.pos[1] + d[1], tile.pos[2] + d[2], uv);
+      sampleColor(image, uv[0], uv[1], true, c);
+      data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255;
+    }
+  }
+  return { w: TILE, h: TILE, data };
+}
+
+/**
+ * Finds s, t so that disparity = s / z + t agrees with the bare room on as many pixels as possible.
+ * Furniture is always nearer than the wall behind it, so "behind the wall" counts against a fit.
+ */
+export function fitDisparity(disp, view, dims, seed = 7) {
+  const N = 56;
+  const d = [], q = [];
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const u = (x + 0.5) / N, v = (y + 0.5) / N;
+      const ray = view.ray(u, v);
+      const fw = dot(ray, [Math.sin(view.yaw) * Math.cos(view.pitch), Math.sin(view.pitch), -Math.cos(view.yaw) * Math.cos(view.pitch)]);
+      q.push(1 / (rayToBox(view.pos, ray, dims) * fw));
+      d.push(sample(disp, u, v));
+    }
+  }
+  const rand = rng(seed);
+  const n = d.length;
+  const spread = Math.max(...q) - Math.min(...q);
+  let best = null;
+  for (let k = 0; k < 500; k++) {
+    const i = (rand() * n) | 0, j = (rand() * n) | 0;
+    if (Math.abs(q[i] - q[j]) < spread * 0.15) continue;
+    const s = (d[i] - d[j]) / (q[i] - q[j]);
+    if (!(s > 1e-9)) continue;
+    const t = d[i] - s * q[i];
+    let score = 0;
+    for (let m = 0; m < n; m++) {
+      const e = ((d[m] - t) / s) / q[m] - 1;
+      if (Math.abs(e) < 0.07) score += 1 - Math.abs(e) / 0.07 * 0.5;
+      else if (e < -0.12) score -= 0.6;
+    }
+    if (!best || score > best.score) best = { s, t, score };
+  }
+  if (!best) return null;
+  for (let it = 0; it < 4; it++) {
+    let sw = 0, sq = 0, sd = 0, sqq = 0, sqd = 0;
+    for (let m = 0; m < n; m++) {
+      if (Math.abs(((d[m] - best.t) / best.s) / q[m] - 1) > 0.07) continue;
+      sw++; sq += q[m]; sd += d[m]; sqq += q[m] * q[m]; sqd += q[m] * d[m];
+    }
+    const det = sw * sqq - sq * sq;
+    if (sw < 20 || det < 1e-12) break;
+    const s = (sw * sqd - sq * sd) / det;
+    if (!(s > 0)) break;
+    best = { s, t: (sd - s * sq) / sw, score: best.score };
+  }
+  return { ...best, inliers: d.reduce((c, v, m) => c + (Math.abs(((v - best.t) / best.s) / q[m] - 1) < 0.07), 0) / n };
+}
+
+/**
+ * For every direction of the photo: how far the visible thing is, as a fraction of the distance
+ * to the bare room (1 = it is the wall itself, 0.5 = half way), and a mask of what is furniture.
+ */
+export function ratioMap(view, tiles, dims) {
+  const pano = view.type === 'panorama';
+  const w = pano ? 1024 : 512, h = pano ? 512 : Math.round(512 / view.aspect);
+  const data = new Float32Array(w * h).fill(1);
+  const surfaceOf = new Uint8Array(w * h), pitch = new Float32Array(w * h);
+  const fits = tiles.map((t) => ({ ...t, fit: fitDisparity(t.disparity, t.view, dims) })).filter((t) => t.fit && t.fit.inliers > 0.2);
+  const uv = [0, 0, 0];
+  for (let y = 0, i = 0; y < h; y++) {
+    for (let x = 0; x < w; x++, i++) {
+      const ray = view.ray((x + 0.5) / w, (y + 0.5) / h);
+      const box = rayToBox(view.pos, ray, dims);
+      surfaceOf[i] = hitSurface(view.pos, ray, box, dims); pitch[i] = Math.asin(ray[1]);
+      let sum = 0, tot = 0;
+      for (const t of fits) {
+        if (!t.view.project(view.pos[0] + ray[0] * box, view.pos[1] + ray[1] * box, view.pos[2] + ray[2] * box, uv)) continue;
+        const edge = pano ? Math.min(uv[0], 1 - uv[0], uv[1], 1 - uv[1]) * 2 : 1;
+        const weight = (edge * edge + 1e-4) * t.fit.inliers;
+        const inv = (sample(t.disparity, uv[0], uv[1]) - t.fit.t) / t.fit.s;
+        const ratio = Math.min(1.35, Math.max(0.08, 1 / (Math.max(inv, 1e-4) * uv[2])));
+        sum += weight / ratio; tot += weight;
+      }
+      if (tot) data[i] = tot / sum;
+    }
+  }
+  level(data, surfaceOf, pitch);
+  sharpen({ w, h, data }, pano);
+  const mask = furnitureMask({ w, h, data }, surfaceOf, pano);
+  for (let i = 0; i < data.length; i++) data[i] = mask[i] ? Math.min(data[i], 0.995) : 1;
+  return { w, h, data, mask, inliers: fits.length ? fits.reduce((s, t) => s + t.fit.inliers, 0) / fits.length : 0 };
+}
+
+const FLOOR = 0;
+function hitSurface(o, d, t, { w, l, h }) {
+  const e = 1e-4, x = o[0] + d[0] * t, y = o[1] + d[1] * t, z = o[2] + d[2] * t;
+  return y < e ? FLOOR : y > h - e ? 1 : z < e ? 2 : x > w - e ? 3 : z > l - e ? 4 : 5;
+}
+
+/**
+ * The network bends flat surfaces a little. The bare surface is always the farthest thing in its
+ * direction, so the upper end of the measured distances shows where it really sits; shift it back to 1.
+ * Floor error grows towards your feet, so the floor is levelled ring by ring; walls and ceiling as a whole.
+ */
+function level(data, surfaceOf, pitch) {
+  const RINGS = 30;
+  const groups = [{ is: (s) => s === FLOOR, at: (i) => (-pitch[i] / (Math.PI / 2)) * RINGS, n: RINGS, lo: 0.72, hi: 1.2, q: 0.8 }];
+  for (let k = 1; k < 6; k++) groups.push({ is: (s) => s === k, at: () => 0.5, n: 1, lo: 0.88, hi: 1.2, q: 0.72 });
+  for (const g of groups) {
+    const clampBin = (b) => Math.min(g.n - 1, Math.max(0, b));
+    const bins = Array.from({ length: g.n }, () => []);
+    for (let i = 0; i < data.length; i += 3) if (g.is(surfaceOf[i])) bins[clampBin(Math.floor(g.at(i)))].push(data[i]);
+    let k = bins.map((r) => {
+      if (r.length < 30) return null;
+      r.sort((x, y) => x - y);
+      return Math.min(g.hi, Math.max(g.lo, r[Math.floor((r.length - 1) * g.q)]));
+    });
+    k = k.map((v, i) => v ?? k.slice(i).find((x) => x) ?? k.slice(0, i).findLast((x) => x) ?? 1);
+    k = k.map((_, i) => (k[clampBin(i - 1)] + 2 * k[i] + k[clampBin(i + 1)]) / 4);
+    for (let i = 0; i < data.length; i++) {
+      if (!g.is(surfaceOf[i])) continue;
+      const f = g.at(i) - 0.5, a = Math.floor(f), t = f - a;
+      const bias = k[clampBin(a)] * (1 - t) + k[clampBin(a + 1)] * t;
+      // Only the surface itself moves. Objects well in front of it keep their measured distance.
+      data[i] /= 1 + (bias - 1) * smoothstep(bias * 0.74, bias * 0.92, data[i]);
+    }
+  }
+}
+
+// The network blurs depth across outlines, which would hang a curtain of wall-coloured pixels around
+// every object. Pixels on such a ramp are given to whichever side they are closer to.
+// A real outline is over within a few pixels; a slanted surface keeps changing in a wider window.
+function sharpen({ w, h, data }, wrap) {
+  const lo = slidingExtreme(data, w, h, 3, wrap, Math.min), hi = slidingExtreme(data, w, h, 3, wrap, Math.max);
+  const wideLo = slidingExtreme(data, w, h, 8, wrap, Math.min), wideHi = slidingExtreme(data, w, h, 8, wrap, Math.max);
+  for (let i = 0; i < data.length; i++) {
+    const range = hi[i] - lo[i];
+    if (range < lo[i] * 0.09 || range < (wideHi[i] - wideLo[i]) * 0.68) continue;
+    data[i] = data[i] - lo[i] < range * 0.45 ? lo[i] : hi[i];
+  }
+}
+
+function slidingExtreme(src, w, h, R, wrap, pick) {
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let v = src[y * w + x];
+    for (let d = -R; d <= R; d++) { const X = x + d; if (wrap) v = pick(v, src[y * w + ((X + w) % w)]); else if (X >= 0 && X < w) v = pick(v, src[y * w + X]); }
+    tmp[y * w + x] = v;
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let v = tmp[y * w + x];
+    for (let d = -R; d <= R; d++) if (y + d >= 0 && y + d < h) v = pick(v, tmp[(y + d) * w + x]);
+    out[y * w + x] = v;
+  }
+  return out;
+}
+
+/**
+ * Starts from what is clearly in front of the room and spreads to where the object meets the
+ * floor or wall, so its foot stays with the object instead of being printed on the floor.
+ */
+function furnitureMask({ w, h, data }, surfaceOf, wrap) {
+  const SURE = 0.885, FOOT = Math.round(w / 48), REACH = Math.round(w / 10);
+  const mask = new Uint8Array(w * h);
+  let front = [];
+  for (let i = 0; i < data.length; i++) if (data[i] < SURE) { mask[i] = 1; front.push(i); }
+  const spread = (step) => {
+    const next = [];
+    for (const i of front) {
+      const x = i % w, y = (i / w) | 0;
+      const around = [x ? i - 1 : wrap ? i + w - 1 : -1, x < w - 1 ? i + 1 : wrap ? i - w + 1 : -1, y ? i - w : -1, y < h - 1 ? i + w : -1];
+      for (const j of around) if (j >= 0 && !mask[j] && data[j] < (surfaceOf[j] === FLOOR ? (step < FOOT ? 0.968 : 0) : 0.955)) { mask[j] = 1; next.push(j); }
+    }
+    front = next;
+  };
+  for (let k = 0; k < REACH && front.length; k++) spread(k);
+  dropPhantoms({ w, h, data }, mask, wrap);
+  return mask;
+}
+
+// A real object has an outline where depth jumps. A smooth swelling of the floor or a wall does not.
+function dropPhantoms({ w, h, data }, mask, wrap) {
+  const seen = new Uint8Array(w * h);
+  for (let start = 0; start < mask.length; start++) {
+    if (!mask[start] || seen[start]) continue;
+    const part = [start]; seen[start] = 1;
+    let sharp = 0, edge = 0;
+    for (let q = 0; q < part.length; q++) {
+      const i = part[q], x = i % w, y = (i / w) | 0;
+      const around = [x ? i - 1 : wrap ? i + w - 1 : -1, x < w - 1 ? i + 1 : wrap ? i - w + 1 : -1, y ? i - w : -1, y < h - 1 ? i + w : -1];
+      for (const j of around) {
+        if (j < 0) continue;
+        if (Math.abs(data[i] - data[j]) > 0.025) sharp++;
+        if (!mask[j]) edge++;
+        else if (!seen[j]) { seen[j] = 1; part.push(j); }
+      }
+    }
+    if (sharp < edge * 0.2 || part.length < 60) for (const i of part) mask[i] = 0;
+  }
+}

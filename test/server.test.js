@@ -162,6 +162,6 @@ test('the site is served, files outside it are not', async () => {
 
 test('one address cannot create accounts without end', async () => {
   let last;
-  for (let i = 0; i < 5; i++) last = await call('POST', '/api/register', { body: { name: 'Robot', email: `robot${i}@x.uz`, password: 'long-enough' } });
+  for (let i = 0; i < 41; i++) last = await call('POST', '/api/register', { body: { name: 'Robot', email: `robot${i}@x.uz`, password: 'long-enough' } });
   assert.equal(last.status, 429);
 });

@@ -51,8 +51,8 @@ Browser test of the whole journey (needs Python Playwright): `python3 test/brows
 1. `src/recon/scan.js`, `align.js`, `edges.js`: [Depth Anything 3](https://huggingface.co/onnx-community/depth-anything-v3-small) looks at all photos together in the browser (WebGPU, otherwise WebAssembly). Straight lines in each photo give the direction of its camera, one box is fitted to all photos at once, and its edges are pulled onto the real edges in the pictures. That gives the corners.
 2. `src/recon/tie.js`: what two photos both show on a wall must be in one place, so the cameras are moved until they agree (in a real office from 20 cm apart to about 3 cm). `shape.js` then asks for every step, column, niche, bay and cut-off corner whether the photos agree with it better than with a plain box.
 3. `src/recon/views.js`: the four corners of a wall give the camera position, and with the ceiling height the size of the room. `depth.js` pins the depth to metres, surface by surface. A 360° photo goes through [Depth Anything V2](https://huggingface.co/onnx-community/depth-anything-v2-small) instead, window by window.
-4. `src/recon/bake.js`, `relief.js`: walls, floor and ceiling are painted from the photos without the furniture; furniture becomes its own mesh.
-5. `src/recon/glb.js`: everything is packed into one GLB of 1 to 3 MB with the floor map for walking.
+4. `src/recon/light.js`: photos exposed differently, and those taken against a window, are brought to one light. `bake.js`, `relief.js`: walls, floor and ceiling are painted from the photos without the furniture; furniture becomes its own mesh. `behind.js`: a table goes on behind the laptop that stands on it, so there is no hole when you walk around.
+5. `src/recon/glb.js`: everything is packed into one GLB of 1 to 4 MB with the floor map for walking; pictures are WebP where the browser can write it.
 6. `src/walk/layers.js`: a room made of several photos is shown in layers. The photo that suits your view best is shown whole, the others fill in what it could not see, and one gives way to the next as you walk.
 
 ## Good to know

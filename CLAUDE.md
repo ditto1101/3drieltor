@@ -9,6 +9,11 @@ Ijara uylari sayti: suratlardan brauzerda 3D xona yigʻiladi, ichida yuriladi, r
 - Suratlar: 4 devor majburiy + 6 tagacha qoʻshimcha (`rules.js`, `studio/assemble.js` qaysi surat qaysi devorniki ekanini taqsimlaydi).
 - Xona shakli: `dims.outline` (pol burchaklari; boʻlmasa oddiy quti), `shape.js` topadi, `studio/shaper.js` da qoʻlda tuzatiladi. Har nomzod shaklga surat masshtabi qayta oʻlchanishi shart, aks holda erker topilmaydi.
 - Burchaklarni sayt oʻzi topadi: `scan.js` (DA3, hamma surat birga) → `align.js` (xona qutisi) → `edges.js` (toʻgʻri chiziqlar) → `tie.js` (suratlarni bir-biriga bogʻlash) → `shape.js` → yana `tie.js`. 360° surat eski yoʻlda (DA2). Koʻp suratli xona `src/walk/layers.js` da qatlamlab koʻrsatiladi (`extras.layered`), shuning uchun har surat GLB ichida butun turishi shart.
+- **Yorugʻlik** `src/recon/light.js`: hamma surat bitta yorugʻlikka keltiriladi (oynaga qaragan qorongʻi surat ham). **Toʻsilgan joy** `behind.js`: buyumning oldidagi narsa ortida qolgan qismi toʻldiriladi, GLB'da `behind_k` (koʻruvchida `furniture_k` bilan birga koʻrinib-yoʻqoladi, eski fayllarda yoʻq — bu normal).
+- Suratlar GLB ichida WebP (`picture.worker.js`, 2 yordamchi oqim); Safari yozolmaydi → JPEG. `encodePicture` ikkalasini ham qaytarishi mumkin, turini `glb.js` baytlardan biladi.
+- Sekin qurilmada yurganda tiniqlik oʻzi pasayadi, toʻxtaganda qaytadi: `src/walk/pace.js`.
+- Sinab koʻrilib, rad etilgan (qayta urinma): chuqurlik chetini surat rangiga moslash (parcha-parcha qiladi), pol/devorda suratlar «ovoz berishi» (shkaf va quyosh nurini buzadi).
+- Telefon raqami: kamida 9 ta oʻz raqami (`digitsLeft`, `rules.js`; 998 kodi hisobga kirmaydi).
 - **Joylar** `src/shared/places.js` (120 shahar = rasmiy son, Toshkentning 12 tumani, koordinata + qidiruv) va `borders.js` (tuman chegaralari). Roʻyxatda yoʻq joy kiritilmaydi, server ham tekshiradi. «Yangi Toshkent» hali yoʻq (2026-11 da hokimlik tuzilgan, hudud birligi emas) — rasmiylashsa `places.js` ga qoʻshiladi.
 - Uy maydonlari: `city, district, near, at [lat,lon]|null, kind, roomCount 2–10, amenities[]`; eski yozuvlar oʻqilganda `modernHome()` (`rules.js`) oʻgiradi. 1 xonali uy hozir mumkin emas (Dostonning 2026-12-29 dagi soʻrovi: 2 dan 10 gacha).
 - **Filtrlar** `src/filters.js` — roʻyxat va xarita uchun bitta, manzilda saqlanadi. Tanlash maydoni `src/combo.js` (`<x-combo>`).

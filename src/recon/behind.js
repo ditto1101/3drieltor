@@ -46,8 +46,9 @@ export function buildBehind({ view, image }, { gw, gh, r, keep }, dims) {
         if (d < 0.955) { if (v < inv[s] * 0.55 || !keep[i]) break; continue; } if (d > 1.03 + (0.04 * steps) / reach || !keep[i]) break; if (steps > 2 && (g = same(f, X, Y, i))) break;
       }
       if (!g) continue; const x = Math.round(X + a * (steps + LOOK)), y = Math.round(Y + b * (steps + LOOK)), on = x >= 0 && y >= 0 && x < gw && y < gh && same(f, X, Y, y * gw + x), c0 = tint(s), c1 = tint(on ? y * gw + x : Math.round(Y + b * steps) * gw + Math.round(X + a * steps)); // its colour a little further on, clear of what stands there
+      const unlike = Math.hypot(c0[0] - c1[0], c0[1] - c1[1], c0[2] - c1[2]); const trust = 1 / (steps * steps * (1 + (unlike / 45) ** 2) ** 2); // wood on one side and paper on the other: a pair that matches says more
       for (let q = 1; q < steps; q++) {
-        const i = Math.round(Y + b * q) * gw + Math.round(X + a * q), t = q / steps, v = f[2] * (1 - t) + g[2] * t; if (v > inv[i] * 0.985) continue; let w = 1 / (steps * steps);
+        const i = Math.round(Y + b * q) * gw + Math.round(X + a * q), t = q / steps, v = f[2] * (1 - t) + g[2] * t; if (v > inv[i] * 0.985) continue; const w = trust;
         // Two surfaces may be hidden here. The nearer one hides the other.
         if (sum[i]) { const was = depth[i] / sum[i]; if (v < was * 0.94) continue; if (v > was * 1.06) sum[i] = depth[i] = slope[i * 2] = slope[i * 2 + 1] = color[i * 3] = color[i * 3 + 1] = color[i * 3 + 2] = 0; }
         sum[i] += w; depth[i] += w * v; for (let c = 0; c < 2; c++) slope[i * 2 + c] += w * (f[c] * (1 - t) + g[c] * t); for (let c = 0; c < 3; c++) color[i * 3 + c] += w * (c0[c] * (1 - t) + c1[c] * t);

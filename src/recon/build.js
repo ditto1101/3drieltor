@@ -1,5 +1,5 @@
 // Photos in, walkable room out. Runs the same in a browser worker and in Node.
-import { depthTiles, ratioMap, photoRatio } from './depth.js';
+import { depthTiles, ratioMap, photoRatio, measuredRatio } from './depth.js';
 import { bakeSurfaces } from './bake.js';
 import { buildRelief, trimTexture, occupancy } from './relief.js';
 import { writeGlb, surfaceMesh } from './glb.js';
@@ -7,13 +7,13 @@ import { surfacesOf } from './room.js';
 import { simplify, ready } from './compact.js';
 
 /**
- * shots: [{ view, image: {w,h,data} }]; estimateDepth(image) -> {w,h,data} (bigger = nearer), or null.
+ * shots: [{ view, image: {w,h,data}, seen, extra }]; `extra` photos come last and only help to paint the walls; estimateDepth(image) -> {w,h,data} (bigger = nearer), or null.
  * encodeJpeg(image, quality) -> Uint8Array. onStep(name, fraction) reports progress.
  */
-export async function buildRoom({ shots, dims, estimateDepth, encodeJpeg, onStep = () => {} }) {
+export async function buildRoom({ shots, dims, openings, estimateDepth, encodeJpeg, onStep = () => {} }) {
   await ready;
   const names = surfacesOf(dims);
-  const work = shots.map((s) => ({ ...s, ratio: s.seen ? photoRatio(s.view, s.seen, dims) : null }));
+  const work = shots.map((s) => ({ ...s, ratio: s.seen ? (s.seen.metric ? measuredRatio(s.view, s.seen, dims, s.extra ? null : s.image) : photoRatio(s.view, s.seen, dims)) : null }));
   if (estimateDepth) {
     const all = work.map((s) => depthTiles(s.view, s.image));
     const total = all.reduce((n, t) => n + t.length, 0);
@@ -31,14 +31,14 @@ export async function buildRoom({ shots, dims, estimateDepth, encodeJpeg, onStep
   onStep('surfaces', 0);
   await tick();
   // Photos that carry their own full camera are layered by the viewer (walk/layers.js); others are cut to fit each other here.
-  const layered = work.length > 1 && work.every((s) => s.view.type === 'photo' && s.ratio);
+  const main = work.filter((s) => !s.extra), layered = main.length > 1 && work.every((s) => s.view.type === 'photo' && s.ratio);
   const { surfaces, coverage } = bakeSurfaces(work, dims, layered);
   onStep('furniture', 0);
   await tick();
   const meshes = [];
   for (const name of names) meshes.push({ name, ...surfaceMesh(name, dims), jpeg: await encodeJpeg(surfaces[name].image, 0.82) });
   const reliefs = [];
-  for (const [i, s] of work.entries()) {
+  for (const [i, s] of main.entries()) {
     if (!s.ratio) continue;
     const m = buildRelief(s, dims, layered ? [] : work);
     // A photo of a bare wall has no furniture, but the viewer still paints the walls with it: it comes along on one empty triangle.
@@ -50,8 +50,8 @@ export async function buildRoom({ shots, dims, estimateDepth, encodeJpeg, onStep
   await tick();
   const grid = occupancy(reliefs.filter((r) => r.full).map((r) => r.full), dims, work);
   const extras = {
-    dims, coverage: +coverage.toFixed(3), grid, layered,
-    shots: work.map(({ view: v }) => (v.type === 'photo' ? { type: v.type, pos: v.pos, yaw: v.yaw, pitch: v.pitch, roll: v.roll, focal: v.focal, aspect: v.aspect } : { type: v.type, pos: v.pos, yaw: v.yaw })),
+    dims, coverage: +coverage.toFixed(3), grid, layered, ...(openings?.length && { openings }),
+    shots: main.map(({ view: v }) => (v.type === 'photo' ? { type: v.type, pos: v.pos, yaw: v.yaw, pitch: v.pitch, roll: v.roll, focal: v.focal, aspect: v.aspect } : { type: v.type, pos: v.pos, yaw: v.yaw })),
     surfaces: Object.fromEntries(names.map((n) => [n, +surfaces[n].coverage.toFixed(3)])),
   };
   return { glb: writeGlb({ meshes: [...meshes, ...reliefs], extras, dims }), extras, ratios: work.map((s) => s.ratio), surfaces, triangles: reliefs.map((r) => [(r.full ?? r).indices.length / 3, r.indices.length / 3]), textureBytes: [...meshes, ...reliefs].map((m) => m.jpeg.length) };

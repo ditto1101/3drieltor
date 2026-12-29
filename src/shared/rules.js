@@ -51,8 +51,8 @@ export function checkHome(input) {
     // A room that is no plain rectangle: its floor corners, inside the box w x l.
     const shape = d.outline == null ? null : Array.isArray(d.outline) ? d.outline.map((p) => (Array.isArray(p) ? p.map((n) => (within(n, -0.002, 30.002) ? round(n) : NaN)) : p)) : [];
     if (shape && (!soundOutline(shape, 0.05) || shape.some(([x, z]) => x > d.w + 0.002 || z > d.l + 0.002))) { f.rooms = 'One of the rooms is damaged. Build it again.'; break; }
-    const photos = (Array.isArray(r.photos) ? r.photos : []).filter(isFileId).slice(0, LIMITS.shots), method = r.method === 'panorama' ? 'panorama' : 'photos';
-    if (method === 'photos' && photos.length < 4) { f.rooms = 'A room needs a photo of each of its four walls. Build it again.'; break; }
+    const photos = (Array.isArray(r.photos) ? r.photos : []).filter(isFileId).slice(0, LIMITS.shots), method = ['panorama', 'lidar'].includes(r.method) ? r.method : 'photos'; // lidar: scanned with the iPhone app
+    if (method !== 'panorama' && photos.length < 4) { f.rooms = 'A room needs a photo of each of its four walls. Build it again.'; break; }
     if (name.length < 2 || name.length > 40) { f.rooms = 'Name every room, for example Living room.'; break; }
     const s = r.start ?? {};
     v.rooms.push({

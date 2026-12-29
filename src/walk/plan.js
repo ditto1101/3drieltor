@@ -14,8 +14,8 @@ export class Plan {
     const r = this.canvas.getBoundingClientRect(), x = ((e.clientX - r.left) / r.width * this.w - this.pad) / this.k, z = ((e.clientY - r.top) / r.height * this.h - this.pad) / this.k;
     return insideRoom(x, z, this.dims) ? { x, z } : null;
   }
-  setRoom(picture, dims, box = 220) {
-    this.picture = picture; this.dims = dims; this.pad = 26;
+  setRoom(picture, dims, box = 220, openings = []) {
+    this.picture = picture; this.dims = dims; this.openings = openings; this.pad = 26;
     this.k = (box - this.pad * 2) / Math.max(dims.w, dims.l * 0.82, 1);
     this.w = dims.w * this.k + this.pad * 2; this.h = dims.l * this.k + this.pad * 2;
     const d = Math.min(devicePixelRatio || 1, 3); this.canvas.width = this.w * d; this.canvas.height = this.h * d;
@@ -33,6 +33,8 @@ export class Plan {
     c.fillStyle = g; c.beginPath(); c.moveTo(X, Z); c.arc(X, Z, 62, yaw - Math.PI / 2 - 0.62, yaw - Math.PI / 2 + 0.62); c.fill();
     c.restore();
     c.strokeStyle = '#f1f5ff'; c.lineWidth = 3; c.lineJoin = 'miter'; c.stroke(room);
+    // Doors are gaps in the wall, windows a thin line: known when the room was measured with a scanner.
+    for (const o of this.openings) { const line = (width, colour) => { c.strokeStyle = colour; c.lineWidth = width; c.beginPath(); c.moveTo(pad + o.a[0] * k, pad + o.a[1] * k); c.lineTo(pad + o.b[0] * k, pad + o.b[1] * k); c.stroke(); }; line(4.5, '#0a1a44'); if (o.kind === 'window') line(1.2, '#8fb0ff'); }
     // Dimension lines, the way a surveyor draws them.
     c.strokeStyle = 'rgba(143,176,255,.8)'; c.lineWidth = 1; c.setLineDash([3, 3]); c.beginPath();
     if (toWall) { c.moveTo(X, Z - toWall.a * k); c.lineTo(X, Z + toWall.c * k); c.moveTo(X - toWall.d * k, Z); c.lineTo(X + toWall.b * k, Z); c.stroke(); } c.setLineDash([]);

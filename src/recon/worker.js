@@ -78,17 +78,17 @@ onmessage = async ({ data }) => {
     queue = queue.then(() => scan(data)).then((r) => postMessage({ scanned: r, id: data.id }, r.photos.map((p) => p.seen.depth.buffer))).catch((e) => { if (e === STALE) return; scanner = null; postMessage({ scanned: null, id: data.id, why: String(e?.message ?? e) }); });
     return;
   }
-  const { shots, dims, furniture } = data;
+  const { shots, dims, furniture, openings } = data;
   const step = (name, part = 0, size) => postMessage({ step: name, part, size });
   try {
-    const work = shots.map((s) => ({ view: rebuildView(s.view), image: pixels(s.bitmap), seen: s.seen }));
+    const work = shots.map((s) => ({ view: rebuildView(s.view), image: pixels(s.bitmap), seen: s.seen, extra: s.extra }));
     let estimateDepth = null, plain = null;
     if (furniture) {
       step('model');
       try { estimateDepth = await (model ??= loadModel((part, size) => step('model', part, size))); } catch (e) { model = null; plain = 'model'; console.warn(e); }
     }
     let room;
-    try { room = await buildRoom({ shots: work, dims, estimateDepth, encodeJpeg, onStep: step }); } catch (e) {
+    try { room = await buildRoom({ shots: work, dims, openings, estimateDepth, encodeJpeg, onStep: step }); } catch (e) {
       if (!estimateDepth) throw e;
       // The model loaded but failed on this device: the room itself is still worth having.
       console.warn(e); plain = 'model'; room = await buildRoom({ shots: work, dims, estimateDepth: null, encodeJpeg, onStep: step });

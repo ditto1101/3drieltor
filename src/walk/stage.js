@@ -43,7 +43,7 @@ export function mountStage(el, { rooms, poster, wide = true, extra = nothing, on
       const room = await loadRoom(url, (p) => { const s = $('.wait span'); if (s && mine === token) s.textContent = `${t('Opening the room')} ${Math.round(p * 100)}%`; });
       if (dead || mine !== token) { disposeRoom(room.group); return; }
       const old = walk.room; walk.setRoom(room, r.start); if (old) disposeRoom(old);
-      plan.setRoom(walk.plan, room.info.dims, innerWidth < 700 ? 150 : 230); walk.report();
+      plan.setRoom(walk.plan, room.info.dims, innerWidth < 700 ? 150 : 230, room.info.openings); walk.report();
       $('.wait').hidden = true; const p = $('.poster'); p.classList.add('gone'); setTimeout(() => { p.hidden = true; }, 700); onReady?.();
     } catch (e) { if (!dead && mine === token) { console.error(e); $('.wait').hidden = true; $('.fail').hidden = false; } } finally { if (made) URL.revokeObjectURL(made); }
   }

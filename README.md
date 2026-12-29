@@ -13,6 +13,14 @@ On GitHub Pages the site is a demo: accounts, homes and approvals work, but they
 - **Walk.** Arrow keys or WASD, drag to look, click the floor or the plan to go there, joystick on phones, view from above. The plan shows your position, where you look and the distance to all four walls.
 - **Moderation.** Every proposed home waits for an administrator, who walks through it and compares it with the original photos. Any later edit goes back to the queue. An owner's phone number is shown only to people who signed in.
 
+## The iPhone app
+
+`ios/` is a small app around this site. On iPhones with LiDAR (the Pro models since the 12 Pro) its studio has one more way to make a room: walk around with the phone. Apple's RoomPlan measures walls, doors, windows and furniture, the app keeps sharp pictures with the exact place of the camera and the distances the laser measured, and `src/scan/lidar.js` turns all of that into the same kind of room as the photos do. No depth model is downloaded, no corners are marked, sizes are real metres. In a browser, on other iPhones and on Android nothing changes: rooms are built from photos.
+
+- Build: open `ios/Rieltor3D.xcodeproj` in Xcode 26 or newer, choose your team, run. On the command line: `xcodebuild -project ios/Rieltor3D.xcodeproj -scheme Rieltor3D -destination id=<phone> DEVELOPMENT_TEAM=<team> build`.
+- The simulator has no LiDAR. `node scripts/made-up-scan.mjs <folder>` writes a scan of a made-up room; start the app with `-recorded <folder>` (and `-site http://127.0.0.1:5190/` for a local site) and it stands in for one. The scheme `Flow` walks through everything that way, `test/browser/lidar.py` does the same in a browser.
+- The phone sends its measurements as they are and the page does the thinking, so rooms get better without a new version of the app. A scan stays on the phone until its room is kept, then it is deleted.
+
 ## Run it
 
 Needs Node 24.

@@ -2,6 +2,7 @@ import '../styles/propose.css';
 import { html, render, nothing, t, icon, field, go, metres, src, toast, confirmBox } from '../ui.js';
 import { api, DEMO } from '../data/api.js';
 import { CITIES, LIMITS, checkHome } from '../shared/rules.js';
+import { canScan } from '../scan/can.js';
 
 const KEY = '3drieltor-draft';
 const load = (who) => { try { const d = JSON.parse(localStorage.getItem(KEY)); return d?.who === who ? d : null; } catch { return null; } };
@@ -57,7 +58,7 @@ export async function mount(root, { args: [id], session }) {
       <section><h2>${t('Rooms in 3D')}</h2>
         <ul class="room-cards">${v.rooms.map((r, i) => html`<li><div class="pic">${r.cover || v.cover ? html`<img src=${src(r.cover ?? v.cover)} alt="" />` : nothing}</div><div><b>${r.name}</b><span class="muted num">${metres(r.dims.w)} × ${metres(r.dims.l)} × ${metres(r.dims.h)} ${t('m')}</span></div>
             <div class="acts">${r.cover && v.rooms.length > 1 ? html`<label class="check"><input type="radio" name="cover-of" .checked=${v.cover === r.cover} @change=${() => { v.cover = r.cover; v.coverDepth = r.coverDepth; save(); draw(); }} />${t('Cover')}</label>` : nothing}<button type="button" class="btn ghost small square" aria-label=${t('Remove {name}', { name: r.name })} @click=${() => drop(i)}>${icon('trash')}</button></div></li>`)}
-          ${v.rooms.length < LIMITS.rooms ? html`<li class="add"><button type="button" ?disabled=${!!busy} @click=${addRoom}>${icon(busy ? 'spin' : 'cube')}<b>${busy || (v.rooms.length ? t('Add another room') : t('Build the first room'))}</b><span>${t('Four photos or one 360° photo')}</span></button></li>` : nothing}</ul>
+          ${v.rooms.length < LIMITS.rooms ? html`<li class="add"><button type="button" ?disabled=${!!busy} @click=${addRoom}>${icon(busy ? 'spin' : 'cube')}<b>${busy || (v.rooms.length ? t('Add another room') : t('Build the first room'))}</b><span>${canScan() ? t('Scan it with this phone, or use photos') : t('Four photos or one 360° photo')}</span></button></li>` : nothing}</ul>
         ${unsaved ? html`<p class="note bad" role="alert">${icon('cube')}<span>${t('“{name}” is built but not saved yet.', { name: unsaved.name })} <button type="button" class="text" @click=${() => keepRoom(unsaved)}>${t('Try again')}</button></span></p>` : nothing}
         ${errors.rooms ? html`<p class="err" role="alert">${t(errors.rooms)}</p>` : nothing}</section>
       <section><h2>${t('About the home')}</h2><div class="grid">

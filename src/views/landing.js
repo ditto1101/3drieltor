@@ -106,7 +106,7 @@ function where(root, off) {
     walk = new Walk(box.querySelector('.view-box canvas'), { onMove: (m) => { plan.draw(m); read.textContent = `${whereText(m)} · ${t('looking at wall {w}', { w: facing(m.yaw) })}`; }, keysOnFocus: true });
     const room = await loadRoom(ROOM); if (dead) return;
     walk.mode = 'above'; walk.setRoom(room, { x: 1.75, z: 4.1, yaw: 0.42 }); walk.blend = 1;
-    const size = () => { plan.setRoom(walk.plan, room.info.dims, Math.min(430, box.querySelector('.text').clientWidth)); walk.report(); };
+    const size = () => { plan.setRoom(walk.plan, room.info.dims, Math.min(430, box.querySelector('.text').clientWidth), room.info.openings); walk.report(); };
     size(); addEventListener('resize', size); off.push(() => removeEventListener('resize', size));
     walk.setMode('walk'); box.classList.add('live');
   }, { rootMargin: '25%' });

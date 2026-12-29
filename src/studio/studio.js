@@ -11,6 +11,10 @@ import { Shaper } from './shaper.js';
 import { WALLS, MORE, arrange, inMetres } from './assemble.js';
 import { mountStage } from '../walk/stage.js';
 import { DEMO } from '../data/api.js';
+import { LIMITS } from '../shared/rules.js';
+import { lang } from '../i18n.js';
+import { canScan } from '../scan/can.js';
+import { takeScan, hasScan, forgetScan } from '../scan/phone.js';
 
 const PIXELS = 26e6, small = matchMedia('(max-width: 700px), (pointer: coarse)');
 const START = [[0.12, 0.12], [0.88, 0.12], [0.88, 0.86], [0.12, 0.86]];
@@ -21,16 +25,17 @@ const mean = (v) => (v.length ? v.reduce((a, b) => a + b, 0) / v.length : null);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 export function openStudio({ name = '', taken = [] } = {}) {
-  const S = { screen: 'setup', method: 'photos', height: 2.7, w: null, l: null, photos: {}, extras: [], shape: null, pano: null, wall: null, error: '', name, step: null, result: null, start: null, cover: null, scan: null, found: null };
+  const S = { screen: 'setup', method: canScan() ? 'lidar' : 'photos', walk: null, height: 2.7, w: null, l: null, photos: {}, extras: [], shape: null, pano: null, wall: null, error: '', name, step: null, result: null, start: null, cover: null, scan: null, found: null };
   const fell = risk.fell; risk.clear();
   const box = Object.assign(document.createElement('dialog'), { className: 'studio' });
   box.setAttribute('aria-label', t('Room studio')); document.body.append(box);
-  let marker, shaper, serial = 0, worker, scout, stage, finish, closed = false, opening = 0, late = false, scans = 0; const result = new Promise((r) => { finish = r; });
+  let marker, shaper, serial = 0, worker, scout, stage, finish, closed = false, opening = 0, late = false, scans = 0, walks = 0; const result = new Promise((r) => { finish = r; });
 
   // ---- measuring ------------------------------------------------------------------------------
   const proportion = (k) => { const p = S.photos[k]; return p && (p.marked || (S.screen === 'mark' && k === S.wall)) ? wallProportion({ corners: p.corners, aspect: p.aspect, focal: lensOf(p) }) : null; };
   const lensOf = (p) => p.focal ?? p.exif ?? p.facing?.focal ?? null;
   function measure() {
+    if (S.method === 'lidar') return S.walk?.dims ?? null;
     if (S.method === 'pano') {
       if (!S.pano) return null;
       const one = solvePanorama({ corners: S.pano.corners, cameraHeight: 1 }), k = S.height / one.dims.h;
@@ -46,7 +51,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
     return { dims, ...solvePhoto({ wall: k, corners: p.corners, dims, aspect: p.aspect, focal: lensOf(p) }) };
   }
   // The room itself: the plain box, or its real shape inside and around that box.
-  function room() { const m = measure(); return valid(m) ? inMetres({ w: m.w, l: m.l, h: m.h }, S.shape?.points) : null; }
+  function room() { const m = measure(); if (S.method === 'lidar') return m && { dims: m, shift: [0, 0] }; return valid(m) ? inMetres({ w: m.w, l: m.l, h: m.h }, S.shape?.points) : null; }
   // Where a photo was taken, in the plain box. The scan knows it best, as long as nobody has corrected corners or sizes.
   function viewOf(p, k) {
     const m = measure(), f = S.found, same = f && p.view && Math.abs(m.w / f.w / m.h - 1) < 1e-3 && Math.abs(m.l / f.l / m.h - 1) < 1e-3;
@@ -56,6 +61,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
   const moved = (view, [x, z]) => rebuildView({ ...view, pos: [view.pos[0] + x, view.pos[1], view.pos[2] + z] });
   // Every photo that has its place: walls first, then the others.
   function shotsOf() {
+    if (S.method === 'lidar') return S.walk.shots.map((s) => ({ p: s, view: s.view }));
     if (S.method === 'pano') return [{ p: S.pano, view: measure().view, name: t('360° photo') }];
     return [...WALLS.filter((k) => S.photos[k]).map((k) => ({ p: S.photos[k], k, view: viewOf(S.photos[k], k), name: t('Wall {w}', { w: k.toUpperCase() }) })), ...S.extras.map((p, i) => ({ p, view: viewOf(p), name: t('Extra photo {n}', { n: i + 1 }) }))].filter((s) => s.view);
   }
@@ -177,7 +183,26 @@ export function openStudio({ name = '', taken = [] } = {}) {
     const own = S[key] != null, v = m?.[key];
     return html`<label class="size"><span>${label}</span><span class="with"><input inputmode="decimal" .value=${v ? v.toFixed(2) : ''} placeholder="—" @change=${(e) => { const n = parseFloat(e.target.value.replace(',', '.')); if (key === 'height') S.height = n >= 1.6 && n <= 12 ? n : S.height; else S[key] = n >= 0.8 && n <= 30 ? n : null; draw(); }} />${t('m')}</span><small>${note ?? (own ? t('Typed by you') : v ? t('Measured from the photos') : t('Appears after you mark a wall'))}</small></label>`;
   }
+  // Only in the iPhone app, on a phone with LiDAR.
+  const pick = (method, name, sign) => html`<button aria-pressed=${S.method === method} @click=${() => { S.method = method; S.error = ''; draw(); }}>${icon(sign)}${name}</button>`;
+  const lookForScan = () => canScan() && hasScan().then((yes) => { if (!closed && yes !== S.left) { S.left = yes; if (S.screen === 'setup') draw(); } });
+  async function walkRound(again = false) {
+    S.error = ''; const mine = ++walks;
+    try {
+      const walk = await takeScan({ lang, again, most: LIMITS.shots, onStep: (part) => { if (closed || mine !== walks) return; S.step = { step: 'walk', part }; if (S.screen !== 'build') { S.screen = 'build'; draw(); } else drawStep(); } });
+      if (closed || mine !== walks || !walk) return; S.walk = walk; await build();
+    } catch (e) { console.error(e); if (closed || mine !== walks) return; S.screen = 'setup'; S.error = t(e.message); draw(); } finally { lookForScan(); }
+  }
+  function scanning() {
+    return html`<div class="s-body setup lidar"><div class="side"><h2>${t('Scan the room')}</h2>
+      <div class="seg-big three" role="group" aria-label=${t('Kind of photos')}>${pick('lidar', t('Scan'), 'cube')}${pick('photos', t('Photos'), 'photo')}${pick('pano', '360°', 'pano')}</div>
+      <p>${t('Walk around the room with your phone. It measures the walls and furniture with its laser and takes the photos by itself.')}</p>
+      <ul class="tips"><li>${t('Turn on the lights and open the curtains.')}</li><li>${t('One or two minutes are enough for a room.')}</li><li>${t('Mirrors and glass confuse the laser: show it their frames.')}</li></ul>
+      ${S.error ? html`<p class="note bad" role="alert">${icon('close')}<span>${S.error}</span></p>` : nothing}</div></div>
+      <footer>${S.left ? html`<button class="btn ghost" @click=${() => walkRound(true)}>${t('Use the last scan')}</button>` : nothing}<span class="grow"></span><button class="btn" @click=${() => walkRound()}>${icon('cube')}${t('Start the scan')}</button></footer>`;
+  }
   function setup() {
+    if (S.method === 'lidar') return scanning();
     const m = measure(), r = room(), missing = WALLS.filter((k) => !S.photos[k]), n = 4 - missing.length, open = WALLS.filter((k) => S.photos[k] && !S.photos[k].marked);
     const ready = S.method === 'pano' ? S.pano?.marked && valid(m) : !missing.length && !open.length && valid(m);
     const d = r?.dims ?? { w: m?.w ?? 4, l: m?.l ?? 4.6, h: 1 }, k = 118 / Math.max(d.w, d.l), plan = outlineOf(d).map(([x, z]) => `${((x - d.w / 2) * k).toFixed(1)},${((z - d.l / 2) * k).toFixed(1)}`).join(' ');
@@ -186,7 +211,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
       <div class="s-body setup">
         <div class="side">
           <h2>${t('Add photos of the room')}</h2>
-          <div class="seg-big" role="group" aria-label=${t('Kind of photos')}><button aria-pressed=${S.method === 'photos'} @click=${() => { S.method = 'photos'; S.error = ''; draw(); }}>${icon('photo')}${t('Photos of the walls')}</button><button aria-pressed=${S.method === 'pano'} @click=${() => { S.method = 'pano'; S.error = ''; draw(); }}>${icon('pano')}${t('One 360° photo')}</button></div>
+          <div class="seg-big ${canScan() ? 'three' : ''}" role="group" aria-label=${t('Kind of photos')}>${canScan() ? html`${pick('lidar', t('Scan'), 'cube')}${pick('photos', t('Photos'), 'photo')}${pick('pano', '360°', 'pano')}` : html`${pick('photos', t('Photos of the walls'), 'photo')}${pick('pano', t('One 360° photo'), 'pano')}`}</div>
           ${S.method === 'photos' ? html`<ul class="tips"><li>${t('Stand with your back to the opposite wall, so the whole wall fits in the picture.')}</li><li>${t('Use the wide lens (0.5×) if the corners do not fit.')}</li><li>${t('Turn on the lights and open the curtains.')}</li><li>${t('HEIC photos from an iPhone work as they are.')}</li></ul>`
           : html`<ul class="tips"><li>${t('Take it from the middle of the room with a 360° camera or a phone app that makes full spheres.')}</li><li>${t('The room is measured from this one photo.')}</li></ul>`}
           <div class="sizes">${size('height', t('Ceiling height'), { height: S.height }, t('The only thing you need to measure'))}${S.method === 'photos' ? html`${size('w', t('Width, walls A and C'), m)}${size('l', t('Length, walls B and D'), m)}` : nothing}</div>
@@ -281,7 +306,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
   }
 
   // ---- building -------------------------------------------------------------------------------
-  const STEPS = ['model', 'depth', 'surfaces', 'furniture', 'packing'];
+  const steps = () => (S.method === 'lidar' ? ['walk', 'surfaces', 'furniture', 'packing'] : ['model', 'depth', 'surfaces', 'furniture', 'packing']);
   async function build() {
     if (S.method === 'photos') {
       S.screen = 'build'; S.step = { step: S.scan?.step ?? 'model', part: S.scan?.part ?? 0 }; S.error = ''; draw();
@@ -290,12 +315,12 @@ export function openStudio({ name = '', taken = [] } = {}) {
     }
     if (S.method === 'photos' && WALLS.some((k) => !S.photos[k]?.marked)) { S.screen = 'setup'; draw(); return; } // the search has just found out that two photos show the same wall
     if (S.method === 'pano') S.pano.corners = unwrap(S.pano.corners);
-    const { dims, shift } = room(), shots = shotsOf().map(({ p, view }) => ({ canvas: p.canvas, view: moved(view, shift), seen: p.seen }));
+    const { dims, shift } = room(), shots = shotsOf().map(({ p, view }) => ({ canvas: p.canvas, view: moved(view, shift), seen: p.seen, extra: p.extra }));
     // More photos, but not more memory: all of them together keep to one size.
     const scale = Math.min(1, Math.sqrt(PIXELS / shots.reduce((n, s) => n + s.canvas.width * s.canvas.height, 0)));
     const blind = S.method === 'photos' && !shots.some((s) => s.seen);
     S.screen = 'build'; S.step = { step: S.method === 'pano' ? 'model' : 'surfaces', part: 0 }; S.error = ''; draw();
-    const send = await Promise.all(shots.map(async ({ canvas, view, seen }) => ({ bitmap: await (scale < 1 && S.method === 'photos' ? createImageBitmap(canvas, { resizeWidth: Math.round(canvas.width * scale), resizeHeight: Math.round(canvas.height * scale), resizeQuality: 'high' }) : createImageBitmap(canvas)), view: JSON.parse(JSON.stringify(view)), seen })));
+    const send = await Promise.all(shots.map(async ({ canvas, view, seen, extra }) => ({ extra, bitmap: await (scale < 1 && S.method !== 'pano' && !extra ? createImageBitmap(canvas, { resizeWidth: Math.round(canvas.width * scale), resizeHeight: Math.round(canvas.height * scale), resizeQuality: 'high' }) : createImageBitmap(canvas)), view: JSON.parse(JSON.stringify(view)), seen })));
     worker?.terminate(); worker = new Worker(new URL('../recon/worker.js', import.meta.url), { type: 'module' });
     const fail = (why) => { console.error(why); worker?.terminate(); worker = null; S.screen = 'setup'; S.error = t('The room could not be built on this device. Close other tabs and try again, or use smaller photos.'); draw(); };
     worker.onerror = (e) => fail(e.message);
@@ -305,19 +330,19 @@ export function openStudio({ name = '', taken = [] } = {}) {
       const { glb, extras, plain } = data.done; worker.terminate(); worker = null;
       S.result = { blob: new Blob([glb], { type: 'model/gltf-binary' }), extras, plain: plain || blind, dims: extras.dims }; S.start = S.cover = null; S.screen = 'result'; draw();
     };
-    worker.postMessage({ shots: send, dims, furniture: S.method === 'pano' }, send.map((s) => s.bitmap));
+    worker.postMessage({ shots: send, dims, furniture: S.method === 'pano', openings: S.method === 'lidar' ? S.walk.openings : undefined }, send.map((s) => s.bitmap));
   }
-  const cancel = () => { worker?.terminate(); worker = null; S.screen = 'setup'; draw(); };
+  const cancel = () => { walks++; worker?.terminate(); worker = null; S.screen = 'setup'; draw(); };
   function building() {
-    const names = { model: t('Getting the depth model'), depth: t('Measuring depth in the photos'), surfaces: t('Painting walls, floor and ceiling'), furniture: t('Putting furniture in place'), packing: t('Packing the room') };
-    const pic = (i) => (S.method === 'pano' ? html`<i style="background-image:url(${S.panoUrl ??= panoThumb().toDataURL('image/jpeg', 0.7)});background-size:400% 100%;background-position:${(i / 3) * 100}% 0"></i>` : S.photos[WALLS[i]] ? html`<i style="background-image:url(${S.photos[WALLS[i]].url ??= thumb(S.photos[WALLS[i]]).toDataURL('image/jpeg', 0.7)})"></i>` : html`<i></i>`);
+    const names = { walk: t('Taking over the scan'), model: t('Getting the depth model'), depth: t('Measuring depth in the photos'), surfaces: t('Painting walls, floor and ceiling'), furniture: t('Putting furniture in place'), packing: t('Packing the room') };
+    const pic = (i) => (S.method === 'lidar' ? html`<i></i>` : S.method === 'pano' ? html`<i style="background-image:url(${S.panoUrl ??= panoThumb().toDataURL('image/jpeg', 0.7)});background-size:400% 100%;background-position:${(i / 3) * 100}% 0"></i>` : S.photos[WALLS[i]] ? html`<i style="background-image:url(${S.photos[WALLS[i]].url ??= thumb(S.photos[WALLS[i]]).toDataURL('image/jpeg', 0.7)})"></i>` : html`<i></i>`);
     return html`<div class="s-body building"><div class="fold" aria-hidden="true"><div>${[0, 1, 2, 3].map(pic)}</div></div>
       <div><h2>${t('Building your room')}</h2><p class="muted">${t('Everything happens on this device. The photos are not sent anywhere yet.')}</p>
-      <ol class="steps">${STEPS.map((s) => html`<li data-step=${s}><span>${names[s]}</span><em class="num"></em></li>`)}</ol></div></div>
+      <ol class="steps">${steps().map((s) => html`<li data-step=${s}><span>${names[s]}</span><em class="num"></em></li>`)}</ol></div></div>
       <footer><button class="btn ghost" @click=${cancel}>${t('Stop')}</button></footer>`;
   }
   function drawStep() {
-    const { step, part, size } = S.step, at = STEPS.indexOf(step);
+    const STEPS = steps(), { step, part, size } = S.step, at = STEPS.indexOf(step);
     for (const li of box.querySelectorAll('.steps li')) { const i = STEPS.indexOf(li.dataset.step); li.dataset.s = i < at ? 'done' : i === at ? 'now' : ''; li.querySelector('em').textContent = i === at && part ? `${Math.round(part * 100)}%${size ? ` ${t('of {n} MB', { n: Math.round(size / 1e6) })}` : ''}` : ''; }
     box.querySelector('.fold')?.style.setProperty('--f', Math.min(1, (at + (part || 0)) / STEPS.length + 0.12).toFixed(3));
   }
@@ -327,9 +352,10 @@ export function openStudio({ name = '', taken = [] } = {}) {
     const r = S.result;
     const keep = async () => {
       if (S.name.trim().length < 2) { S.nameError = t('Name every room, for example Living room.'); draw(); box.querySelector('[name=room]').focus(); return; }
-      if (!S.cover) await shoot(false);
-      const photos = await Promise.all(shotsOf().map((s) => s.p.canvas).map(shrink));
-      close({ name: S.name.trim(), method: S.method === 'pano' ? 'panorama' : 'photos', glb: r.blob, dims: r.dims, coverage: r.extras.coverage, start: S.start, cover: S.cover, photos });
+      if (!S.cover) { if (!stage.walk.room) { toast(t('Opening the room')); return; } await shoot(false); }
+      const photos = await Promise.all(shotsOf().filter((s) => !s.p.extra).map((s) => s.p.canvas).map(shrink));
+      if (S.method === 'lidar') forgetScan();
+      close({ name: S.name.trim(), method: S.method === 'pano' ? 'panorama' : S.method, glb: r.blob, dims: r.dims, coverage: r.extras.coverage, start: S.start, cover: S.cover, photos });
     };
     return html`<div class="s-body result"><div class="host"></div>
       <div class="side"><h2>${t('Walk around and check it')}</h2>
@@ -339,7 +365,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
         <div class="two"><button class="btn ghost small" @click=${() => { S.start = here(); toast(t('Visitors will start here.')); draw(); }}>${icon('start')}${t('Start here')}</button><button class="btn ghost small" @click=${() => shoot(true)}>${icon('photo')}${t('Take the cover picture')}</button></div>
         <figure class="shot">${S.coverUrl ? html`<img src=${S.coverUrl} alt=${t('Cover picture')} />` : nothing}</figure>
       </div></div>
-      <footer><button class="btn ghost" @click=${() => { S.screen = 'setup'; draw(); }}>${icon('back')}${t('Change the photos')}</button><span class="grow"></span><button class="btn" @click=${keep}>${icon('check')}${t('Keep this room')}</button></footer>`;
+      <footer><button class="btn ghost" @click=${() => { S.screen = 'setup'; draw(); }}>${icon('back')}${S.method === 'lidar' ? t('Scan again') : t('Change the photos')}</button><span class="grow"></span><button class="btn" @click=${keep}>${icon('check')}${t('Keep this room')}</button></footer>`;
   }
   const here = () => { const p = stage.walk.where; return { x: p.x, z: p.z, yaw: p.yaw }; };
   async function shoot(loud) {
@@ -365,7 +391,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
     box.querySelector('h2')?.setAttribute('tabindex', '-1'); box.querySelector('h2')?.focus({ preventScroll: true }); box.scrollTop = 0;
   }
   async function ask() {
-    if ((Object.keys(S.photos).length || S.extras.length || S.pano) && !(await confirmBox({ title: t('Close the studio?'), text: t('The photos and corners of this room will be lost.'), yes: t('Close'), no: t('Keep working') }))) return;
+    if ((Object.keys(S.photos).length || S.extras.length || S.pano || S.walk) && !(await confirmBox({ title: t('Close the studio?'), text: t('The photos and corners of this room will be lost.'), yes: t('Close'), no: t('Keep working') }))) return;
     close(null);
   }
   function close(value) {
@@ -373,7 +399,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
     box.close(); box.remove(); document.documentElement.style.overflow = ''; finish(value);
   }
   box.addEventListener('cancel', (e) => { e.preventDefault(); ask(); });
-  document.documentElement.style.overflow = 'hidden'; box.showModal(); draw();
+  document.documentElement.style.overflow = 'hidden'; box.showModal(); draw(); lookForScan();
   return result;
 }
 

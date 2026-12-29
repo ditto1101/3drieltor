@@ -8,6 +8,7 @@ for (const f of (await readdir(root, { recursive: true })).filter((f) => f.endsW
   for (const m of s.matchAll(/\bt\(\s*'((?:[^'\\]|\\.)+)'/g)) found.add(m[1].replace(/\\'/g, "'"));
   for (const m of s.matchAll(/\bt\((?:n|\w+(?:\.\w+)*) === 1 \? '([^']+)' : '([^']+)'/g)) { found.add(m[1]); found.add(m[2]); }
   for (const m of s.matchAll(/\bt\(\{([^}]+)\}\[/g)) for (const x of m[1].matchAll(/: '([^']+)'/g)) found.add(x[1]);
+  if (f.startsWith('scan/')) for (const m of s.matchAll(/new Error\((?:r\.why \|\| )?'([^']+)'/g)) found.add(m[1]);
   // Messages of the shared rules reach the screen through t(error.message).
   if (f.startsWith('shared/') || f.startsWith('data/')) for (const m of s.matchAll(/(?:new Problem\(\d+, |f\.\w+ (?:\?\?)?= |reason: |rooms: |email: |\?\? )(['`])([A-Z][^'`]{8,})\1/g)) found.add(m[2].replace('${LIMITS.rooms}', '8').replace('${LIMITS.open}', '20'));
 }

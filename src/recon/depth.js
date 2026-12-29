@@ -188,6 +188,38 @@ export function photoRatio(view, { w, h, depth }, dims) {
 }
 
 /**
+ * The same when a laser measured the distances: they are metres already, and only few of them are missing or wrong. But they
+ * are coarse (one per 7 or 8 pixels of the photo), so the outlines of things are taken from the picture itself.
+ */
+export function measuredRatio(view, seen, dims, image) { // without an image: as coarse as it was measured
+  const fine = finer(seen, image), { w, h } = fine, n = w * h, walls = wallsOf(dims), data = new Float32Array(n), dist = new Float32Array(n), off = new Float32Array(n), surfaceOf = new Uint8Array(n), ax = basis(view.yaw, view.pitch, view.roll).f, slant = new Float32Array(n);
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
+    const ray = view.ray((x + 0.5) / w, (y + 0.5) / h), t = rayToRoom(view.pos, ray, dims), k = lastHit(), e = walls[k - 2];
+    dist[i] = t; surfaceOf[i] = k; slant[i] = Math.abs(e ? ray[0] * e.nx + ray[2] * e.nz : ray[1]); data[i] = fine.depth[i] > 0 ? Math.min(1.35, fine.depth[i] / (t * dot(ray, ax))) : 1;
+  }
+  sharpen({ w, h, data }, false);
+  let fits = 0, all = 0; for (let i = 0; i < n; i++) { off[i] = (1 - data[i]) * dist[i] * slant[i]; if (fine.depth[i] > 0) { all++; if (Math.abs(off[i]) < 0.06) fits++; } }
+  const mask = standing({ w, h, data }, off, surfaceOf, NEAR);
+  for (let i = 0; i < n; i++) { data[i] = mask[i] ? Math.min(data[i], 0.995) : 1; dist[i] *= data[i]; }
+  return { w, h, data, far: dist, mask, inliers: all ? fits / all : 0 };
+}
+
+// Every pixel of a finer picture asks the measured spots around it, and listens to those that have its colour. 0 = not measured.
+function finer({ w, h, depth }, image) {
+  const k = Math.max(1, Math.min(2.5, 640 / Math.max(w, h))), W = Math.round(w * k), H = Math.round(h * k), out = new Float32Array(W * H), look = (gw, gh) => { const c = new Float32Array(gw * gh * 3), px = [0, 0, 0]; for (let y = 0, i = 0; y < gh; y++) for (let x = 0; x < gw; x++, i += 3) { sampleColor(image, (x + 0.5) / gw, (y + 0.5) / gh, false, px); c[i] = px[0]; c[i + 1] = px[1]; c[i + 2] = px[2]; } return c; };
+  if (!image) return { w, h, depth }; const low = look(w, h), high = look(W, H), lo = slidingExtreme(depth, w, h, 3, false, Math.min), hi = slidingExtreme(depth, w, h, 3, false, Math.max), even = lo.map((v, i) => (v > 0 && hi[i] < v * 1.06 ? 1 : 0)); // most of a room is one smooth surface or another
+  for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) {
+    const cx = ((x + 0.5) * w) / W - 0.5, cy = ((y + 0.5) * h) / H - 0.5, x0 = Math.min(w - 1, Math.max(0, Math.round(cx))), y0 = Math.min(h - 1, Math.max(0, Math.round(cy))); let sum = 0, all = 0, holes = 0;
+    if (even[y0 * w + x0]) { out[i] = sample({ w, h, data: depth }, (x + 0.5) / W, (y + 0.5) / H); continue; }
+    for (let b = Math.max(0, y0 - 2); b <= Math.min(h - 1, y0 + 2); b++) for (let a = Math.max(0, x0 - 2); a <= Math.min(w - 1, x0 + 2); a++) {
+      const j = b * w + a, d = (high[i * 3] - low[j * 3]) ** 2 + (high[i * 3 + 1] - low[j * 3 + 1]) ** 2 + (high[i * 3 + 2] - low[j * 3 + 2]) ** 2, g = Math.exp(-((a - cx) ** 2 + (b - cy) ** 2) / 2.4 - d / 700) + 1e-9; if (depth[j] > 0) { sum += g * depth[j]; all += g; } else holes += g;
+    }
+    out[i] = all > holes ? sum / all : 0;
+  }
+  return { w: W, h: H, depth: out };
+}
+
+/**
  * Two looks at one photo: `sharp` was seen alone in high resolution (crisp outlines, but a desk that fills the
  * foreground may pass for the floor), `coarse` together with the other photos in low resolution (right shape,
  * soft outlines). Takes the shape from the second and the outlines from the first.
@@ -208,15 +240,15 @@ export function blur(src, w, h, R) {
 }
 
 // Metres in front of the surface behind: [surely furniture, still part of it when connected to it].
-const STANDS = (surface) => [[0.16, 0.05], [0.7, 0.4]][surface] ?? [0.42, 0.2];
-function standing({ w, h, data }, off, surfaceOf) {
+const STANDS = (surface) => [[0.16, 0.05], [0.7, 0.4]][surface] ?? [0.42, 0.2], NEAR = (surface) => [[0.07, 0.02], [0.35, 0.15]][surface] ?? [0.16, 0.07];
+function standing({ w, h, data }, off, surfaceOf, stands = STANDS) { // a laser sees no phantoms
   const mask = new Uint8Array(w * h); let front = [];
-  for (let i = 0; i < off.length; i++) if (off[i] > STANDS(surfaceOf[i])[0]) { mask[i] = 1; front.push(i); }
+  for (let i = 0; i < off.length; i++) if (off[i] > stands(surfaceOf[i])[0]) { mask[i] = 1; front.push(i); }
   while (front.length) {
-    const next = []; for (const i of front) { const x = i % w; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w < w * h ? i + w : -1]) if (j >= 0 && !mask[j] && off[j] > STANDS(surfaceOf[j])[1] && Math.abs(data[i] / data[j] - 1) < 0.04) { mask[j] = 1; next.push(j); } }
+    const next = []; for (const i of front) { const x = i % w; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w < w * h ? i + w : -1]) if (j >= 0 && !mask[j] && off[j] > stands(surfaceOf[j])[1] && Math.abs(data[i] / data[j] - 1) < 0.04) { mask[j] = 1; next.push(j); } }
     front = next;
   }
-  dropPhantoms({ w, h, data }, mask, false);
+  if (stands === STANDS) dropPhantoms({ w, h, data }, mask, false);
   return mask;
 }
 
@@ -266,17 +298,11 @@ function sharpen({ w, h, data }, wrap) {
 }
 
 function slidingExtreme(src, w, h, R, wrap, pick) {
-  const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    let v = src[y * w + x];
-    for (let d = -R; d <= R; d++) { const X = x + d; if (wrap) v = pick(v, src[y * w + ((X + w) % w)]); else if (X >= 0 && X < w) v = pick(v, src[y * w + X]); }
-    tmp[y * w + x] = v;
-  }
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    let v = tmp[y * w + x];
-    for (let d = -R; d <= R; d++) if (y + d >= 0 && y + d < h) v = pick(v, tmp[(y + d) * w + x]);
-    out[y * w + x] = v;
-  }
+  const n = w * h, tmp = Float32Array.from(src), least = pick === Math.min;
+  // dst[i] and src[i + by] for i from a up to b, in one direction: a plain loop that runs fast.
+  const both = (dst, from, a, b, by) => { if (least) { for (let i = a; i < b; i++) if (from[i + by] < dst[i]) dst[i] = from[i + by]; } else for (let i = a; i < b; i++) if (from[i + by] > dst[i]) dst[i] = from[i + by]; };
+  for (let y = 0; y < h; y++) for (let d = -R, a = y * w; d <= R; d++) { both(tmp, src, a + Math.max(0, -d), a + w - Math.max(0, d), d); if (wrap && d) d < 0 ? both(tmp, src, a, a - d, d + w) : both(tmp, src, a + w - d, a + w, d - w); }
+  const out = tmp.slice(); for (let d = -R; d <= R; d++) both(out, tmp, Math.max(0, -d) * w, n - Math.max(0, d) * w, d * w);
   return out;
 }
 

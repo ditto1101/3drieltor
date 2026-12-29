@@ -2,6 +2,7 @@
 import { rebuildView } from './views.js';
 import { buildRoom } from './build.js';
 import { scanRoom } from './scan.js';
+import { pack } from './picture.worker.js';
 
 const MODEL = 'onnx-community/depth-anything-v2-small'; // one picture at a time: the windows of a 360° photo
 const SCANNER = 'onnx-community/depth-anything-v3-small'; // all photos of a room together
@@ -60,10 +61,21 @@ async function loadModel(report) {
   throw last;
 }
 
-const encodeJpeg = async (im, quality) => {
-  const c = new OffscreenCanvas(im.w, im.h);
-  c.getContext('2d').putImageData(new ImageData(im.data, im.w, im.h), 0, 0);
-  return new Uint8Array(await (await c.convertToBlob({ type: 'image/jpeg', quality })).arrayBuffer());
+// Two helpers pack the pictures at the same time as the room is built. Without them it is done here, one after another.
+let helpers = null, turn = 0; const waiting = new Map();
+function hire() {
+  try {
+    return Array.from({ length: (navigator.hardwareConcurrency ?? 4) > 3 ? 2 : 1 }, () => {
+      const w = new Worker(new URL('./picture.worker.js', import.meta.url), { type: 'module', name: 'pictures' });
+      w.onmessage = ({ data: { id, bytes, why } }) => { const [ok, no] = waiting.get(id); waiting.delete(id); bytes ? ok(bytes) : no(new Error(why)); };
+      w.onerror = (e) => { e.preventDefault?.(); helpers = []; for (const [, no] of waiting.values()) no(new Error('The picture helper stopped.')); waiting.clear(); };
+      return w;
+    });
+  } catch { return []; }
+}
+const encodePicture = async (image, quality) => {
+  helpers ??= hire(); if (!helpers.length) return pack(image, quality);
+  const id = ++turn; try { return await new Promise((ok, no) => { waiting.set(id, [ok, no]); helpers[id % helpers.length].postMessage({ id, image, quality }); }); } catch (e) { console.warn(e); return pack(image, quality); }
 };
 const pixels = (bitmap) => {
   const c = new OffscreenCanvas(bitmap.width, bitmap.height), x = c.getContext('2d', { willReadFrequently: true });
@@ -88,10 +100,10 @@ onmessage = async ({ data }) => {
       try { estimateDepth = await (model ??= loadModel((part, size) => step('model', part, size))); } catch (e) { model = null; plain = 'model'; console.warn(e); }
     }
     let room;
-    try { room = await buildRoom({ shots: work, dims, openings, estimateDepth, encodeJpeg, onStep: step }); } catch (e) {
+    try { room = await buildRoom({ shots: work, dims, openings, estimateDepth, encodePicture, onStep: step }); } catch (e) {
       if (!estimateDepth) throw e;
       // The model loaded but failed on this device: the room itself is still worth having.
-      console.warn(e); plain = 'model'; room = await buildRoom({ shots: work, dims, estimateDepth: null, encodeJpeg, onStep: step });
+      console.warn(e); plain = 'model'; room = await buildRoom({ shots: work, dims, estimateDepth: null, encodePicture, onStep: step });
     }
     postMessage({ done: { glb: room.glb.buffer, extras: room.extras, plain, triangles: room.triangles } }, [room.glb.buffer]);
   } catch (e) { console.error(e); postMessage({ error: String(e?.message ?? e) }); }

@@ -82,7 +82,7 @@ test('without distances the furniture that was recognised stands in as boxes', (
 test('the builder takes laser distances as they are: a table keeps its size and place', async () => {
   const dims = rooms.plain, raw = phoneScan(dims, TABLE, walk(dims, 14, 0.5), { w: 320, h: 240 }), r = roomOfPhone(raw);
   const shots = r.shots.map((s) => { const w = 240, h = Math.round(w / s.view.aspect), data = new Uint8ClampedArray(w * h * 4); for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) data.set([...trace(dims, TABLE, s.view.pos, s.view.ray((x + 0.5) / w, (y + 0.5) / h)).colour, 255], i * 4); return { ...s, image: { w, h, data } }; });
-  const room = await buildRoom({ shots, dims: r.dims, openings: [{ kind: 'door', a: [0, 1], b: [0, 2], y0: 0, y1: 2 }], encodeJpeg: async () => new Uint8Array(4) }); assert.ok(room.extras.layered); assert.equal(room.extras.shots.length, r.shots.filter((s) => !s.extra).length); assert.equal(room.extras.openings.length, 1);
+  const room = await buildRoom({ shots, dims: r.dims, openings: [{ kind: 'door', a: [0, 1], b: [0, 2], y0: 0, y1: 2 }], encodePicture: async () => new Uint8Array(4) }); assert.ok(room.extras.layered); assert.equal(room.extras.shots.length, r.shots.filter((s) => !s.extra).length); assert.equal(room.extras.openings.length, 1);
   const { nx, cells, cell } = room.extras.grid, on = cells.map((c, i) => (c ? [((i % nx) + 0.5) * cell, (Math.floor(i / nx) + 0.5) * cell] : null)).filter(Boolean), xs = on.map((p) => p[0]), zs = on.map((p) => p[1]);
   assert.ok(on.length > 15 && Math.min(...xs) > 1.4 && Math.max(...xs) < 3 && Math.min(...zs) > 2.4 && Math.max(...zs) < 3.6, `blocked ${Math.min(...xs)}..${Math.max(...xs)} x ${Math.min(...zs)}..${Math.max(...zs)}`);
 });

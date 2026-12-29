@@ -5,6 +5,7 @@ import { MeshoptDecoder } from 'meshoptimizer';
 import { rayToRoom, insideRoom, toWalls } from '../recon/room.js';
 import { Ground } from './ground.js';
 import { Layers } from './layers.js';
+import { Pace } from './pace.js';
 
 const EYE = 1.6, SPEED = 1.7, YOU = 0xffc53d;
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -38,7 +39,7 @@ export class Walk {
     this.me = { x: 1, z: 1, yaw: 0, pitch: 0 };
     this.keys = new Set(); this.stick = [0, 0]; this.velocity = [0, 0]; this.route = [];
     this.mode = 'walk'; this.orbit = { yaw: 0.6, pitch: 0.85, dist: 9 }; this.blend = 0;
-    this.last = 0; this.alive = true; this.raf = 0; this.frame = this.frame.bind(this);
+    this.last = 0; this.pace = new Pace(); this.alive = true; this.raf = 0; this.frame = this.frame.bind(this);
     this.makeMarkers();
     this.listen();
   }
@@ -151,7 +152,7 @@ export class Walk {
   resize() {
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
     if (!w || !h) return;
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); this.renderer.setSize(w, h, false);
+    this.renderer.setPixelRatio(this.sharpness(1)); this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     // Keep a comfortable horizontal view on tall phone screens.
     this.camera.fov = MathUtils.clamp(2 * Math.atan(Math.tan(0.72) / Math.max(this.camera.aspect, 0.62)) * (180 / Math.PI), 58, 88);
@@ -271,6 +272,12 @@ export class Walk {
     this.you.scale.setScalar(MathUtils.smoothstep(t, 0.2, 0.7) || 0.001);
   }
 
+  sharpness(scale) { return Math.min(devicePixelRatio, 2) * scale; }
+  draw(scale) {
+    const k = this.sharpness(scale); if (Math.abs(this.renderer.getPixelRatio() - k) > 1e-3) this.renderer.setPixelRatio(k);
+    this.renderer.render(this.scene, this.camera);
+  }
+
   frame(now) {
     this.raf = 0;
     if (!this.alive || !this.room) return;
@@ -278,9 +285,10 @@ export class Walk {
     const busy = this.step(dt);
     this.pose();
     const fading = this.layers?.update(this.camera, dt);
-    this.renderer.render(this.scene, this.camera);
-    this.report();
-    if (busy || fading) this.wake(); // nothing moves: stop completely, save the battery
+    this.pace.seen(now, this.going); this.draw(this.pace.scale);
+    this.report(); clearTimeout(this.rest);
+    this.going = !!(busy || fading); if (this.going) this.wake(); // nothing moves: stop completely, save the battery
+    else if (this.pace.scale < 1) this.rest = setTimeout(() => { if (this.alive && this.room && !this.raf) this.draw(1); }, 140);
   }
 
   report() {

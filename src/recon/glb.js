@@ -2,7 +2,7 @@
 import { surface, pointOn, outlineOf, floorTriangles } from './room.js';
 import { encodeAttribute, encodeTriangles } from './compact.js';
 
-const MESHOPT = 'EXT_meshopt_compression';
+const MESHOPT = 'EXT_meshopt_compression', WEBP = 'EXT_texture_webp';
 
 export function writeGlb({ meshes, extras, dims }) {
   const chunks = [], bufferViews = [], accessors = [];
@@ -47,10 +47,12 @@ export function writeGlb({ meshes, extras, dims }) {
       material: i,
     }] });
     json.materials.push({ name: m.name, doubleSided: !!m.doubleSided, extensions: { KHR_materials_unlit: {} }, pbrMetallicRoughness: { baseColorTexture: { index: i }, metallicFactor: 0, roughnessFactor: 1 } });
-    const byteOffset = store(m.jpeg);
-    bufferViews.push({ buffer: 0, byteOffset, byteLength: m.jpeg.byteLength });
-    json.images.push({ bufferView: bufferViews.length - 1, mimeType: 'image/jpeg' });
-    json.textures.push({ source: i, sampler: 0 });
+    const byteOffset = store(m.picture);
+    bufferViews.push({ buffer: 0, byteOffset, byteLength: m.picture.byteLength });
+    const webp = m.picture[0] === 0x52 && m.picture[8] === 0x57; // RIFF....WEBP
+    json.images.push({ bufferView: bufferViews.length - 1, mimeType: webp ? 'image/webp' : 'image/jpeg' });
+    json.textures.push(webp ? { sampler: 0, extensions: { [WEBP]: { source: i } } } : { source: i, sampler: 0 });
+    if (webp && !used.includes(WEBP)) { used.push(WEBP); json.extensionsRequired.push(WEBP); }
   });
   Object.assign(json, { bufferViews, accessors, buffers: [{ byteLength: offset }, { byteLength: virtual, extensions: { [MESHOPT]: { fallback: true } } }] });
   let head = new TextEncoder().encode(JSON.stringify(json));

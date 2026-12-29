@@ -58,7 +58,7 @@ test('a room can start anywhere and with any corner', () => {
 
 test('an L-shaped room is built, painted, and walked around its corner', async () => {
   const D = rooms.L, cams = camerasOf(D, SPOTS.L), shots = cams.map((c) => { const s = shoot(D, furnish(D), c, 480); return { view: perspectiveView(c), image: s.image, seen: { w: s.image.w, h: s.image.h, depth: s.depth } }; });
-  const r = await buildRoom({ shots, dims: D, estimateDepth: null, encodeJpeg: async () => new Uint8Array(4) });
+  const r = await buildRoom({ shots, dims: D, estimateDepth: null, encodePicture: async () => new Uint8Array(4) });
   assert.deepEqual(surfacesOf(D), ['floor', 'ceiling', 'wall0', 'wall1', 'wall2', 'wall3', 'wall4', 'wall5']); assert.deepEqual(r.extras.dims, D); assert.ok(r.extras.coverage > 0.6 && r.extras.coverage < 1, `coverage ${r.extras.coverage}`);
   // Every wall has its own colour. Whatever a camera cannot see because a corner is in the way must not be painted with the wall in front of it.
   const COLOURS = [[205, 190, 170], [180, 195, 205], [200, 205, 185], [190, 180, 200], [210, 200, 190], [175, 185, 175]];
@@ -77,7 +77,7 @@ test('a wall seen only along one edge is filled from there, whatever its size', 
 test('the far sides of a column are not black: nobody photographed them, so they look like the walls beside them', async () => {
   // One photo from straight in front of the column: its two sides point away from the camera.
   const D = { w: 4.4, l: 5.4, h: 2.7, outline: [[0, 0], [1.8, 0], [1.8, 0.5], [2.8, 0.5], [2.8, 0], [4.4, 0], [4.4, 5.4], [0, 5.4]] }, cams = [2.3, 2.3, 2.3, 2.3].map((x, i) => ({ pos: [x, 1.5, [4.6, 2.6, 1.4, 2.8][i]], yaw: (i * Math.PI) / 2, pitch: 0, roll: 0, focal: 0.41, aspect: 4 / 3 }));
-  const r = await buildRoom({ shots: cams.map((c) => { const s = shoot(D, [], c, 400); return { view: perspectiveView(c), image: s.image, seen: { w: s.image.w, h: s.image.h, depth: s.depth } }; }), dims: D, estimateDepth: null, encodeJpeg: async () => new Uint8Array(4) });
+  const r = await buildRoom({ shots: cams.map((c) => { const s = shoot(D, [], c, 400); return { view: perspectiveView(c), image: s.image, seen: { w: s.image.w, h: s.image.h, depth: s.depth } }; }), dims: D, estimateDepth: null, encodePicture: async () => new Uint8Array(4) });
   for (const n of ['wall1', 'wall3']) { const { image } = r.surfaces[n]; assert.equal(r.surfaces[n].coverage, 0, `${n} is in no photo`); let low = 255; for (let i = 0; i < image.data.length; i += 4) low = Math.min(low, image.data[i]); assert.ok(low > 100, `${n}: ${low}`); }
 });
 

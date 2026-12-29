@@ -75,9 +75,11 @@ export function openStudio({ name = '', taken = [] } = {}) {
     if (S.error) { S.error = ''; draw(); }
     const method = S.method, free = WALLS.filter((w) => !S.photos[w]).length + MORE - S.extras.length, list = [...files].slice(0, method === 'pano' ? 1 : Math.max(at && WALLS.includes(at) ? 1 : 0, free)); let slot = at, first = null;
     opening += list.length; const slow = setTimeout(() => { late = true; if (!closed) draw(); }, 250); // most photos open sooner than this and need no notice
-    for (const f of list) {
+    // A computer opens the next photos while this one is still opening. A phone has no memory to spare for that.
+    const ahead = small.matches ? 1 : (navigator.deviceMemory ?? 4) >= 8 ? 3 : 2, opens = [], start = (i) => { if (list[i] && !opens[i]) { opens[i] = openPhoto(list[i], method === 'pano' ? (small.matches ? 4096 : 6144) : small.matches && S.extras.length + list.length > 4 ? 2000 : 2800); opens[i].catch(() => {}); } return opens[i]; };
+    for (const i of list.keys()) {
       try {
-        const p = await openPhoto(f, method === 'pano' ? (small.matches ? 4096 : 6144) : small.matches && S.extras.length + list.length > 4 ? 2000 : 2800); if (closed) return;
+        for (let k = 0; k < ahead; k++) start(i + k); const p = await start(i); opens[i] = true; if (closed) return;
         if (method === 'pano') {
           if (p.aspect < 1.9 || p.aspect > 2.1) throw new Error(t('A 360° photo is exactly twice as wide as it is tall. This one is not. Use the four-photo way instead.'));
           S.pano = { canvas: p.canvas, corners: [0.14, 0.38, 0.62, 0.86].map((u) => ({ u, top: 0.34, bottom: 0.64 })), marked: false }; first = 'pano';

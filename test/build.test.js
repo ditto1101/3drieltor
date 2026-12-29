@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRoom } from '../src/recon/build.js';
+import { writeGlb, surfaceMesh } from '../src/recon/glb.js';
 import { solvePhoto, perspectiveView } from '../src/recon/views.js';
 import { wallCorners, rayToRoom, surface, SURFACES } from '../src/recon/room.js';
 import { dims, table, base, roomColor, trace, shoot, cams } from './made-up-room.js';
@@ -12,7 +13,7 @@ const shots = Object.entries(cams).map(([wall, cam]) => {
   const solved = solvePhoto({ wall, corners, dims, aspect: cam.aspect, focal: cam.focal });
   return { view: solved.view, image };
 });
-const room = await buildRoom({ shots, dims, estimateDepth: async (im) => ({ w: im.w, h: im.h, data: im.disparity }), encodeJpeg: async () => new Uint8Array(4) });
+const room = await buildRoom({ shots, dims, estimateDepth: async (im) => ({ w: im.w, h: im.h, data: im.disparity }), encodePicture: async () => new Uint8Array(4) });
 
 test('four photos cover the room', () => {
   assert.ok(room.extras.coverage > 0.85, `coverage ${room.extras.coverage}`);
@@ -59,7 +60,7 @@ test('the room file is valid glTF and small', () => {
 });
 
 test('without a depth model the room is still built, just without furniture', async () => {
-  const plain = await buildRoom({ shots, dims, estimateDepth: null, encodeJpeg: async () => new Uint8Array(4) });
+  const plain = await buildRoom({ shots, dims, estimateDepth: null, encodePicture: async () => new Uint8Array(4) });
   assert.equal(plain.extras.grid.cells.includes(1), false);
   assert.ok(plain.extras.coverage > 0.9);
 });
@@ -68,8 +69,15 @@ test('every photo is in the file whole, also that of a bare wall, or the viewer 
   const names = (r) => JSON.parse(new TextDecoder().decode(r.glb.subarray(20, 20 + new DataView(r.glb.buffer).getUint32(12, true)))).nodes.map((n) => n.name).filter((n) => n.startsWith('furniture'));
   // Depth as the network gives it with the photos; the last photo is told that it sees nothing but walls.
   const all = Object.values(cams).map((cam, i) => { const { view, image } = shoot(cam, 240), depth = Float32Array.from(image.disparity, (d) => 3.7 / (d - 0.4)); if (i === 3) for (let y = 0, k = 0; y < image.h; y++) for (let x = 0; x < image.w; x++, k++) { const r = view.ray((x + 0.5) / image.w, (y + 0.5) / image.h), f = view.ray(0.5, 0.5), n = Math.hypot(...f) * Math.hypot(...r); depth[k] = rayToRoom(cam.pos, r, dims) * ((r[0] * f[0] + r[1] * f[1] + r[2] * f[2]) / n); } return { view, image, seen: { w: image.w, h: image.h, depth } }; });
-  const go = (shots) => buildRoom({ shots, dims, estimateDepth: null, encodeJpeg: async () => new Uint8Array(4) });
+  const go = (shots) => buildRoom({ shots, dims, estimateDepth: null, encodePicture: async () => new Uint8Array(4) });
   const full = await go(all), plain = await go(all.map((s) => ({ ...s, seen: undefined })));
   assert.deepEqual(names(full), ['furniture_0', 'furniture_1', 'furniture_2', 'furniture_3']); assert.equal(full.extras.layered, true); assert.equal(full.triangles[3][1], 1);
   assert.equal(plain.extras.layered, false);
+});
+
+test('pictures may be WebP or JPEG, and the file says which', () => {
+  const read = (glb) => JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + new DataView(glb.buffer).getUint32(12, true)))), mesh = (picture) => ({ name: 'floor', ...surfaceMesh('floor', dims), picture });
+  const jpeg = read(writeGlb({ meshes: [mesh(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))], extras: {}, dims })), webp = read(writeGlb({ meshes: [mesh(new TextEncoder().encode('RIFF0000WEBP'))], extras: {}, dims }));
+  assert.equal(jpeg.images[0].mimeType, 'image/jpeg'); assert.equal(jpeg.textures[0].source, 0); assert.ok(!jpeg.extensionsRequired.includes('EXT_texture_webp'));
+  assert.equal(webp.images[0].mimeType, 'image/webp'); assert.deepEqual(webp.textures[0].extensions, { EXT_texture_webp: { source: 0 } }); assert.ok(webp.extensionsUsed.includes('EXT_texture_webp') && webp.extensionsRequired.includes('EXT_texture_webp'));
 });

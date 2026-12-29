@@ -97,6 +97,7 @@ async def main():
         ok(await pg.locator('[name=roomCount]').evaluate_all('(l) => l.map((e) => +e.value).join()') == '2,3,4,5,6,7,8,9,10', 'rooms go from 2 to 10'); await pg.locator('.chip:has([name=roomCount][value="3"])').click(); await pg.locator('.chip:has-text("Air conditioner")').click()
         for k, v in dict(price='410', area='54', floor='3', floors='5', about='Two rooms, a kitchen and a balcony. Close to the metro and the park.').items(): await pg.fill(f'[name={k}]', v)
         await pg.click('.idea'); ok(await pg.input_value('[name=title]') == '3-room flat, Yunusabad, Tashkent, 54 m²', 'a title is suggested from the details'); await pg.fill('[name=title]', title)
+        await pg.fill('[name=phone]', '90123456'); await pg.locator('[name=about]').focus(); await pg.click('button.btn:has-text("Send"):visible'); ok('at least 9 digits' in await pg.inner_text('.propose'), 'a number of eight digits is refused')
         await pg.fill('[name=phone]', '901234567'); await pg.locator('[name=about]').focus(); ok(await pg.input_value('[name=phone]') == '+998 90 123 45 67', 'the phone number is tidied up'); ok(await pg.locator('.done').count() == 5, 'every part of the page is ready')
         await shot('form'); await pg.click('button.btn:has-text("Send"):visible'); await pg.wait_for_selector(f'.home-rows li:has-text("{title}")')
         row = pg.locator(f'.home-rows li:has-text("{title}")'); ok('Waiting for review' in await row.inner_text(), 'the owner sees it waiting'); await shot('mine')

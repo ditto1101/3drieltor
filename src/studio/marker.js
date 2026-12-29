@@ -1,9 +1,12 @@
 // A photo with points you drag onto the corners of a wall, a magnifier, and the room drawn over it.
 import { surface, pointOn } from '../recon/room.js';
+import { basis } from '../recon/views.js';
 
 export class Marker {
   /** points: [{x, y, label, pair}] in photo fractions. A pair shares its x (the two ends of a vertical corner). */
   constructor(el, { canvas, points, padX = 0.26, padY = 0.25, maxHeight = () => innerHeight * 0.62, minWidth = 0, onChange, draw }) {
+    // A corner may lie far outside the photo. The space around it grows until every point can be seen and held.
+    const out = (k) => Math.min(2, Math.max(...points.map((p) => Math.max(-p[k], p[k] - 1))) + 0.06); if (padX) padX = Math.max(padX, out('x')); if (padY) padY = Math.max(padY, out('y'));
     Object.assign(this, { el, photo: canvas, points, padX, padY, maxHeight, minWidth, onChange, paint: draw });
     el.classList.add('marker');
     this.back = el.appendChild(document.createElement('canvas')); this.lines = el.appendChild(document.createElement('canvas'));
@@ -59,6 +62,18 @@ export class Marker {
     const host = this.el.parentElement; L.style.left = `${at(x, Math.min(this.W, host.clientWidth), host.scrollLeft)}px`; L.style.top = `${at(y, this.H)}px`;
   }
   destroy() { this.sizer.disconnect(); cancelAnimationFrame(this.raf); this.el.replaceChildren(); }
+}
+
+/**
+ * A wall drawn exactly through the four points, and the room's edges running from them towards the viewer. Where those four
+ * edges go is known from the direction of the camera alone: they all come from one point of the picture.
+ */
+export function drawFrame(c, corners, { turned, pitch, roll, focal, aspect }, toPx, { color = '#ffffff', width = 2 } = {}) {
+  const { f, r, u } = basis(turned, pitch, roll), from = [0.5 - (focal * r[2]) / -f[2], 0.5 + (focal * aspect * u[2]) / -f[2]];
+  c.save(); c.lineWidth = width; c.strokeStyle = color; c.lineJoin = 'round'; c.beginPath();
+  corners.forEach((p, i) => (i ? c.lineTo(...toPx(p)) : c.moveTo(...toPx(p)))); c.closePath();
+  for (const p of corners) { const d = [p[0] - from[0], p[1] - from[1]], n = Math.hypot(...d); if (n < 0.02) continue; c.moveTo(...toPx(p)); c.lineTo(...toPx([p[0] + (d[0] / n) * 3, p[1] + (d[1] / n) * 3])); }
+  c.stroke(); c.restore();
 }
 
 const LINES = ['floor', 'ceiling', 'a', 'b', 'c', 'd'];

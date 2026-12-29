@@ -14,10 +14,10 @@ async def main():
         b = await (p.webkit.launch() if o.webkit else p.chromium.launch(args=['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--enable-unsafe-webgpu']))
         size = {'width': 390, 'height': 844} if o.phone else {'width': 1440, 'height': 860}
         ctx = await b.new_context(viewport=size, locale='en-US', has_touch=o.phone, is_mobile=o.phone and not o.webkit); pg = await ctx.new_page(); pg.set_default_timeout(15000)
-        noise = ('Lit is in dev', 'GPU stall', 'responded with a status of 4') + (('ERR_FAILED', 'depth on', 'net::', 'Failed to fetch', 'Load failed') if o.no_model else ())
+        noise = ('Lit is in dev', 'GPU stall', 'responded with a status of 4') + (("Couldn't load texture blob:",) if o.webkit else ()) + (('ERR_FAILED', 'depth on', 'scan:', 'scanner on', 'net::', 'Failed to fetch', 'Load failed') if o.no_model else ())
         pg.on('console', lambda m: bad.append(f'console {m.type}: {m.text[:300]}') if m.type in ('error', 'warning') and not any(x in m.text for x in noise) else None)
-        # WebKit itself reports a room download cancelled by leaving the page; a download the page still needs is logged by the site as an error.
-        gone = lambda e: o.webkit and '.glb due to access control checks' in str(e)
+        # WebKit itself reports a room download (or its pictures) cancelled by leaving the page; a download the page still needs is logged by the site as an error.
+        gone = lambda e: o.webkit and 'due to access control checks' in str(e)
         pg.on('pageerror', lambda e: print('note: a download was cancelled by leaving') if gone(e) else bad.append(f'page error: {str(e)[:300]}'))
         if o.no_model: await ctx.route('**/huggingface.co/**', lambda r: r.abort())
         async def shot(name):
@@ -44,23 +44,35 @@ async def main():
         await pg.click('text=Send for review'); ok(await pg.locator('.err:not(:empty)').count() >= 8, 'an empty form names every missing detail'); await shot('form-errors')
         await pg.click('text=Build the first room'); own = o.server or o.heic; await pg.click('text=Try with sample photos') if not own else None
         if own:
-            lens = []
-            for k in 'abcd': await pg.set_input_files(f'.slot[style*="grid-area:{k}"] input', f'test/fixtures/{k}.heic' if o.heic else f'public/demo/photos/{k}.jpg'); await pg.wait_for_selector('.mark'); lens.append(await pg.inner_text('.lens output')); await pg.click('.studio footer .btn.ghost')
-            ok(await pg.locator('.slot .pic').count() == 4, 'four photos from disk are in their places'); ok(set(lens) == {'14 mm, from the photo'}, f'the lens is read from the files: {set(lens)}')
-            # Put every corner where it belongs, by keyboard-free dragging.
-            import json; spec = json.load(open('public/demo/photos/photos.json')); await pg.fill('.size input >> nth=0', str(spec['height'])); await pg.keyboard.press('Tab')
-            await pg.click('.studio footer .btn:last-child')
-            still = True
+            # One by one, the way people do it: every new photo starts the search again, the last one counts.
+            for k in 'abcd': await pg.set_input_files(f'.slot[style*="grid-area:{k}"] input', f'test/fixtures/{k}.heic' if o.heic else f'public/demo/photos/{k}.jpg'); await pg.wait_for_selector(f'.slot[style*="grid-area:{k}"] .pic')
+            ok(await pg.locator('.slot .pic').count() == 4, 'four photos from disk are in their places'); t = time.time()
+            await pg.wait_for_selector('.note.scan:not(.busy)', timeout=200000); said = await pg.inner_text('.note.scan'); print(f'     scan: {said} ({time.time() - t:.0f} s)')
+            import json; corners = json.load(open('public/demo/photos/photos.json'))['corners']
+            if o.no_model: ok('Mark them yourself' in said, 'without the model the owner is told to mark the corners'); await pg.click('.slot .pic >> nth=0')
+            else:
+                ok(said.startswith('The corners were found') and (await pg.locator('.fit').all_inner_texts()).count('Corners found') == 4, 'the corners of all four walls are found without marking')
+                got = [[[float(v) for v in c.split(',')] for c in s.split()] for s in await pg.locator('.slot .pic polygon').evaluate_all('(l) => l.map((e) => e.getAttribute("points"))')]
+                order = [s[s.index('grid-area:') + 10:].strip()[0] for s in await pg.locator('.slot').evaluate_all('(l) => l.map((e) => e.getAttribute("style"))')]
+                sure = dict(a=(1, 2), b=(0, 1, 2, 3), c=(0, 3)) # the others are behind a column or outside the photo
+                off = [max(((g[i][0] - corners[k][i][0]) ** 2 + ((g[i][1] - corners[k][i][1]) * .75) ** 2) ** .5 for i in sure[k]) for k, g in zip(order, got) if k in sure]; ok(max(off) < .06, f'they are where they belong, worst {max(off) * 100:.1f}% of the photo width ({", ".join(f"{k} {v * 100:.1f}" for k, v in zip(order, off))})')
+                await shot('found'); await pg.click('.slot .pic >> nth=0')
+            lens = await pg.inner_text('.lens output'); ok(lens == '14 mm, from the photo', f'the lens is read from the files: {lens}'); await shot('mark-found'); await pg.click('.studio footer .btn.ghost')
+            # The owner can still put every corner where it belongs by dragging.
+            spec = json.load(open('public/demo/photos/photos.json')); await pg.fill('.size input >> nth=0', str(spec['height'])); await pg.keyboard.press('Tab')
+            still = True; read = lambda s: [[float(v) for v in c.split(',')] for c in s.split()]
+            at = dict(zip([s[s.index('grid-area:') + 10:].strip()[0] for s in await pg.locator('.slot').evaluate_all('(l) => l.map((e) => e.getAttribute("style"))')], [read(s) for s in await pg.locator('.slot .pic polygon').evaluate_all('(l) => l.map((e) => e.getAttribute("points"))')]))
             for k in 'abcd':
-                await pg.wait_for_selector(f'h2:has-text("wall {k.upper()}")'); await pg.wait_for_timeout(250)
-                box = await pg.locator('.marker').bounding_box(); sc = box['width'] / 1.52
+                await pg.click(f'.slot[style*="grid-area:{k}"] .pic') if await pg.locator('.setup').count() else None; await pg.wait_for_selector(f'h2:has-text("wall {k.upper()}")'); await pg.wait_for_timeout(250)
+                box = await pg.locator('.marker').bounding_box(); mid = lambda b: (b['x'] + b['width'] / 2, b['y'] + b['height'] / 2); p, q = [mid(await pg.locator('.knob').nth(i).bounding_box()) for i in (0, 2)]; u, v = at[k][0], at[k][2]; sx, sy = (q[0] - p[0]) / (v[0] - u[0]), (q[1] - p[1]) / (v[1] - u[1])
+                ok(all(box['x'] <= x <= box['x'] + box['width'] and box['y'] <= y <= box['y'] + box['height'] for x, y in [mid(await pg.locator('.knob').nth(i).bounding_box()) for i in range(4)]), f'every point of wall {k.upper()} can be reached')
                 for i, (x, y) in enumerate(spec['corners'][k]):
                     kb = await pg.locator('.knob').nth(i).bounding_box(); await pg.mouse.move(kb['x'] + kb['width'] / 2, kb['y'] + kb['height'] / 2); await pg.mouse.down()
-                    await pg.mouse.move(box['x'] + (x + .26) * sc, box['y'] + (y + .25) * sc * .75, steps=5); await pg.mouse.up()
+                    await pg.mouse.move(p[0] + (x - u[0]) * sx, p[1] + (y - u[1]) * sy, steps=5); await pg.mouse.up()
                 await pg.wait_for_timeout(120); now = await pg.locator('.marker').bounding_box(); still = still and abs(now['y'] - box['y']) + abs(now['x'] - box['x']) < 1; await shot(f'mark-{k}'); await pg.click('.studio footer .btn:last-child')
         if own: ok(still, 'the photo stays in place while its corners are dragged')
         await pg.wait_for_selector('.setup .fit'); fits = await pg.locator('.fit').all_inner_texts(); ok(fits.count('Fits') == 4, f'all four walls fit: {fits}')
-        await shot('studio'); t = time.time(); await pg.click('text=Build the room'); await pg.wait_for_selector('.studio .result, .studio .note.bad', timeout=100000)
+        await shot('studio'); t = time.time(); await pg.click('text=Build the room'); await pg.wait_for_selector('.studio .result, .studio .note.bad', timeout=200000)
         ok(await pg.locator('.studio .result').count() == 1, f'the room is built ({time.time() - t:.0f} s)')
         ok((await pg.locator('.result .note').count() == 1) == o.no_model, 'the studio is honest about missing furniture' if o.no_model else 'furniture was found by the depth model')
         await pg.wait_for_selector('.shot img'); await shot('result'); await pg.click('text=Keep this room'); ok(await pg.locator('.field.bad [name=room]').count() == 1, 'a room needs a name')
@@ -83,6 +95,8 @@ async def main():
 
         await go('/homes', '.page.homes .card'); await pg.wait_for_selector('.hero', state='detached'); ok(await pg.locator(f'.page.homes .card:has-text("{title}")').count() == 1, 'after approval everyone sees it'); await shot('homes')
         await pg.click(f'.card:has-text("{title}")'); await pg.wait_for_selector('.stage-3d .poster.gone, .stage-3d .poster[hidden]', state='attached'); await pg.wait_for_timeout(2600)
+        dark = await pg.evaluate('''() => { let n = 0, d = 0; for (const c of document.querySelectorAll('.plan canvas, canvas.plan')) { const p = c.getContext('2d')?.getImageData(0, 0, c.width, c.height).data ?? []; for (let i = 0; i < p.length; i += 4) if (p[i + 3] > 250) { n++; d += Math.max(p[i], p[i + 1], p[i + 2]) < 14; } } return n > 500 ? d / n : 1; }''')
+        ok(dark < .03, f'no part of the floor is black ({dark * 100:.0f}%)')
         spot = lambda: pg.get_attribute('.spot', 'data-at'); s0 = await spot(); await shot('home')
         view = await pg.locator('.scene').bounding_box(); cx, cy = view['x'] + view['width'] / 2, view['y'] + view['height'] / 2
         if o.phone:

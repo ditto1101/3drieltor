@@ -4,13 +4,18 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'meshoptimizer';
 import { rayToBox } from '../recon/room.js';
 import { Ground } from './ground.js';
+import { Layers } from './layers.js';
 
 const EYE = 1.6, SPEED = 1.7, YOU = 0xffc53d;
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 
 export async function loadRoom(url, onProgress) {
-  const get = () => loader.loadAsync(url, (e) => e.total && onProgress?.(e.loaded / e.total));
+  const get = async () => {
+    const g = await loader.loadAsync(url, (e) => e.total && onProgress?.(e.loaded / e.total));
+    g.scene.traverse((o) => { if (o.isMesh && !o.material.map) throw new Error('A picture in the room file did not open.'); });
+    return g;
+  };
   // A connection that drops for a moment should not end in an error page: one quiet second try.
   const gltf = await get().catch(async () => { await new Promise((r) => { setTimeout(r, 700); }); return get(); });
   const info = gltf.parser.json.extras;
@@ -53,6 +58,7 @@ export class Walk {
     if (this.room) { this.scene.remove(this.room, this.grid); this.grid.geometry.dispose(); this.grid.material.dispose(); }
     this.room = group; this.info = info; this.dims = info.dims;
     this.scene.add(group);
+    this.layers?.dispose(); this.layers = Layers.fits(info) ? new Layers(group, info, this.renderer) : null;
     this.ground = new Ground(info.dims, info.grid);
     const { w, l } = info.dims;
     const lines = [];
@@ -63,7 +69,7 @@ export class Walk {
     this.scene.add(this.grid);
     const shot = info.shots?.[0]?.pos ?? [w / 2, 1.5, l / 2];
     const [x, z] = this.ground.nearestFree(start?.x ?? shot[0], start?.z ?? shot[2]);
-    this.me = { x, z, yaw: start?.yaw ?? this.longestView(x, z), pitch: -0.06 };
+    this.me = { x, z, yaw: start?.yaw ?? (this.layers ? info.shots[0].yaw : this.longestView(x, z)), pitch: -0.06 };
     this.route = []; this.velocity = [0, 0];
     this.orbit.dist = Math.max(w, l) * 1.75 + 1;
     this.plan = this.drawPlan();
@@ -86,13 +92,23 @@ export class Walk {
     const cam = new OrthographicCamera(-w / 2, w / 2, l / 2, -l / 2, 0, 3);
     cam.position.set(w / 2, 2.05, l / 2); cam.up.set(0, 0, -1); cam.lookAt(w / 2, 0, l / 2);
     const target = new WebGLRenderTarget(W, H, { colorSpace: SRGBColorSpace });
-    const hidden = [this.ring, this.you, this.grid].map((o) => [o, o.visible]); hidden.forEach(([o]) => { o.visible = false; });
-    this.renderer.setRenderTarget(target); this.renderer.render(this.scene, cam);
+    const hidden = [this.ring, this.you, this.grid, ...(this.layers?.pieces ?? [])].map((o) => [o, o.visible]); hidden.forEach(([o]) => { o.visible = false; });
+    this.layers?.update(cam); this.renderer.setRenderTarget(target); this.renderer.render(this.scene, cam);
     const px = new Uint8Array(W * H * 4); this.renderer.readRenderTargetPixels(target, 0, 0, W, H, px);
     this.renderer.setRenderTarget(null); target.dispose(); hidden.forEach(([o, v]) => { o.visible = v; });
     const c = Object.assign(document.createElement('canvas'), { width: W, height: H }), ctx = c.getContext('2d'), im = ctx.createImageData(W, H);
     for (let y = 0; y < H; y++) im.data.set(px.subarray((H - 1 - y) * W * 4, (H - y) * W * 4), y * W * 4);
     ctx.putImageData(im, 0, 0);
+    // Photos show furniture from the side only. Seen from above it would be scraps, so the plan shows the places it takes.
+    if (this.layers && this.info.grid) {
+      const { nx, nz, cells, cell } = this.info.grid, near = cells.map((_, i) => { let s = 0, n = 0; for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) { const x = (i % nx) + a, z = Math.floor(i / nx) + b, g = Math.exp(-(a * a + b * b) / 2.6); n += g; if (x >= 0 && z >= 0 && x < nx && z < nz) s += g * cells[z * nx + x]; } return s / n; });
+      for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i += 4) {
+        const u = Math.min(nx - 1.001, Math.max(0, x / k / cell - 0.5)), v = Math.min(nz - 1.001, Math.max(0, y / k / cell - 0.5)), a = u | 0, b = v | 0, p = u - a, q = v - b, j = b * nx + a;
+        const d = (near[j] * (1 - p) + near[j + 1] * p) * (1 - q) + (near[j + nx] * (1 - p) + near[j + nx + 1] * p) * q, t = MathUtils.smoothstep(d, 0.3, 0.36) * (d < 0.42 ? 0.95 : 0.8);
+        im.data[i] += ((d < 0.42 ? 120 : 24) - im.data[i]) * t; im.data[i + 1] += ((d < 0.42 ? 150 : 46) - im.data[i + 1]) * t; im.data[i + 2] += ((d < 0.42 ? 225 : 118) - im.data[i + 2]) * t;
+      }
+      ctx.putImageData(im, 0, 0);
+    }
     return c;
   }
 
@@ -183,12 +199,13 @@ export class Walk {
   bestView() {
     const { w, l } = this.dims, me = { ...this.me }, blend = this.blend, cam = this.camera.clone(), size = [96, 64]; let best = null;
     const target = new WebGLRenderTarget(...size), px = new Uint8Array(size[0] * size[1] * 4); cam.aspect = 1.5; cam.fov = 62; cam.updateProjectionMatrix(); this.blend = 0;
-    for (const [cx, cz] of [[0, 0], [w, 0], [w, l], [0, l]]) {
-      const [x, z] = this.ground.nearestFree(me.x + (cx - me.x) * 0.55, me.z + (cz - me.z) * 0.55), yaw = Math.atan2(w - cx - x, -(l - cz - z));
+    // A room of several photos looks best from where they were taken.
+    const spots = this.layers ? this.info.shots.map((s) => [...this.ground.nearestFree(s.pos[0], s.pos[2]), s.yaw]) : [[0, 0], [w, 0], [w, l], [0, l]].map(([cx, cz]) => { const [x, z] = this.ground.nearestFree(me.x + (cx - me.x) * 0.55, me.z + (cz - me.z) * 0.55); return [x, z, Math.atan2(w - cx - x, -(l - cz - z))]; });
+    for (const [x, z, yaw] of spots) {
       this.me = { x, z, yaw, pitch: -0.08 }; this.pose(); cam.position.copy(this.camera.position); cam.quaternion.copy(this.camera.quaternion);
-      this.renderer.setRenderTarget(target); this.renderer.render(this.scene, cam); this.renderer.readRenderTargetPixels(target, 0, 0, ...size, px);
+      this.layers?.update(cam); this.renderer.setRenderTarget(target); this.renderer.render(this.scene, cam); this.renderer.readRenderTargetPixels(target, 0, 0, ...size, px);
       let detail = 0; for (let i = 0; i < px.length - 4 * size[0] - 4; i += 4) detail += Math.min(40, Math.abs(px[i + 1] - px[i + 5])) + Math.min(40, Math.abs(px[i + 1] - px[i + 1 + 4 * size[0]]));
-      const reach = Math.hypot(w - cx - x, l - cz - z), score = detail * Math.sqrt(reach);
+      const reach = rayToBox([x, 1, z], [Math.sin(yaw), 0, -Math.cos(yaw)], this.dims), score = detail * Math.sqrt(reach);
       if (!best || score > best.score) best = { x, z, yaw, score };
     }
     this.renderer.setRenderTarget(null); target.dispose(); this.me = me; this.blend = blend; this.wake();
@@ -232,9 +249,16 @@ export class Walk {
     return moving || turn || this.route.length || this.nudge || n > 0;
   }
 
+  // Close to where a photo was taken you look from the height it was taken from: there the room is exactly as it was.
+  eyeAt(x, z) {
+    let sum = EYE, all = 1;
+    if (this.layers) for (const { pos } of this.info.shots) { const k = 6 * Math.exp(-((pos[0] - x) ** 2 + (pos[2] - z) ** 2) / 0.8); sum += k * MathUtils.clamp(pos[1], 1, 1.75); all += k; }
+    return sum / all;
+  }
+
   pose() {
     const { me, dims, orbit, camera } = this, t = this.blend * this.blend * (3 - 2 * this.blend);
-    const eye = Math.min(EYE, dims.h - 0.25);
+    const eye = Math.min(this.eyeAt(me.x, me.z), dims.h - 0.25);
     const inside = new Vector3(me.x, eye, me.z);
     const dir = new Vector3(Math.sin(me.yaw) * Math.cos(me.pitch), Math.sin(me.pitch), -Math.cos(me.yaw) * Math.cos(me.pitch));
     if (t <= 0) { camera.position.copy(inside); camera.up.set(0, 1, 0); camera.lookAt(inside.clone().add(dir)); }
@@ -254,9 +278,10 @@ export class Walk {
     const dt = Math.min(0.05, (now - this.last) / 1000 || 0.016); this.last = now;
     const busy = this.step(dt);
     this.pose();
+    const fading = this.layers?.update(this.camera, dt);
     this.renderer.render(this.scene, this.camera);
     this.report();
-    if (busy) this.wake(); // nothing moves: stop completely, save the battery
+    if (busy || fading) this.wake(); // nothing moves: stop completely, save the battery
   }
 
   report() {
@@ -283,7 +308,7 @@ export class Walk {
 
   shoot(cam, w, h, type, quality) {
     const target = new WebGLRenderTarget(w, h, { samples: 4, colorSpace: this.scene.overrideMaterial ? '' : SRGBColorSpace });
-    this.renderer.setRenderTarget(target); this.renderer.render(this.scene, cam);
+    this.layers?.update(cam); this.renderer.setRenderTarget(target); this.renderer.render(this.scene, cam);
     const px = new Uint8Array(w * h * 4); this.renderer.readRenderTargetPixels(target, 0, 0, w, h, px);
     this.renderer.setRenderTarget(null); target.dispose();
     const c = Object.assign(document.createElement('canvas'), { width: w, height: h }), ctx = c.getContext('2d'), im = ctx.createImageData(w, h);

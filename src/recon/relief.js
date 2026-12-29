@@ -5,7 +5,7 @@ import { sample } from './depth.js';
 export function buildRelief(shot, dims, others = []) {
   const { view, ratio, image } = shot;
   const pano = view.type === 'panorama';
-  const gw = pano ? 840 : 420, gh = pano ? 420 : Math.round(420 / view.aspect);
+  const gw = pano ? 840 : shot.seen ? 600 : 420, gh = pano ? 420 : Math.round(gw / view.aspect);
   const n = gw * gh;
   const r = new Float32Array(n), P = new Float32Array(n * 3), keep = new Uint8Array(n);
   const uv = [0, 0, 0];
@@ -133,19 +133,46 @@ export function trimTexture(shot, maxWidth) {
   return { w, h, data };
 }
 
-// Floor plan of what blocks your way, in 10 cm cells: 1 = furniture.
-export function occupancy(meshes, dims, cell = 0.1) {
+/**
+ * Floor plan of what blocks your way, in 10 cm cells: 1 = furniture. Photos do not agree to the centimetre and people
+ * move between them, so a place that another photo looks right through is free, and so is where the photographer stood.
+ */
+const BANDS = [0.18, 0.5, 0.85, 1.2, 1.55, 1.85];
+export function occupancy(meshes, dims, shots = [], cell = 0.1) {
   const nx = Math.ceil(dims.w / cell), nz = Math.ceil(dims.l / cell);
-  const hits = new Uint16Array(nx * nz);
+  const tall = BANDS.length - 1, hits = new Uint16Array(nx * nz * tall), uv = [0, 0, 0];
   for (const m of meshes) {
     for (let i = 0; i < m.indices.length; i += 3) {
-      const [a, b, c] = [m.indices[i] * 3, m.indices[i + 1] * 3, m.indices[i + 2] * 3];
-      const y = (m.positions[a + 1] + m.positions[b + 1] + m.positions[c + 1]) / 3;
-      if (y < 0.18 || y > 1.85) continue;
-      const x = (m.positions[a] + m.positions[b] + m.positions[c]) / 3, z = (m.positions[a + 2] + m.positions[b + 2] + m.positions[c + 2]) / 3;
-      const cx = Math.floor(x / cell), cz = Math.floor(z / cell);
-      if (cx >= 0 && cz >= 0 && cx < nx && cz < nz) hits[cz * nx + cx]++;
+      const [a, b, c] = [m.indices[i] * 3, m.indices[i + 1] * 3, m.indices[i + 2] * 3], y = (m.positions[a + 1] + m.positions[b + 1] + m.positions[c + 1]) / 3;
+      if (y < BANDS[0] || y > BANDS[tall]) continue;
+      const cx = Math.floor((m.positions[a] + m.positions[b] + m.positions[c]) / 3 / cell), cz = Math.floor((m.positions[a + 2] + m.positions[b + 2] + m.positions[c + 2]) / 3 / cell);
+      if (cx >= 0 && cz >= 0 && cx < nx && cz < nz) hits[(cz * nx + cx) * tall + BANDS.findLastIndex((v) => y >= v)]++;
     }
   }
-  return { cell, nx, nz, cells: Array.from(hits, (v) => (v >= 3 ? 1 : 0)) };
+  const through = (x, y, z) => shots.some(({ view: v, ratio: r }) => {
+    if (v.type !== 'photo' || !r || !v.project(x, y, z, uv)) return false;
+    const d = [x - v.pos[0], y - v.pos[1], z - v.pos[2]], far = Math.hypot(...d), ray = d.map((k) => k / far);
+    return rayToBox(v.pos, ray, dims) * sample(r, uv[0], uv[1]) > far + 0.3;
+  });
+  const cells = Array.from({ length: nx * nz }, (_, i) => {
+    const x = ((i % nx) + 0.5) * cell, z = (Math.floor(i / nx) + 0.5) * cell;
+    if (shots.length > 1 && shots.some(({ view: v }) => Math.hypot(v.pos[0] - x, v.pos[2] - z) < 0.6)) return 0;
+    let n = 0; for (let b = 0; b < tall; b++) { const k = hits[i * tall + b]; if (k && !(shots.length > 1 && through(x, (BANDS[b] + BANDS[b + 1]) / 2, z))) n += k; }
+    return n >= 3 ? 1 : 0;
+  });
+  if (shots.length > 1) connect(cells, nx, nz, cell, shots.map(({ view: v }) => v.pos));
+  return { cell, nx, nz, cells };
+}
+
+// The photographer walked from one spot to the next, so there is a way. Where furniture seems to close it, the
+// cheapest passage is opened: along free floor as far as possible, through as little furniture as possible.
+function connect(cells, nx, nz, cell, spots) {
+  const at = ([x, , z]) => Math.min(nz - 3, Math.max(2, Math.floor(z / cell))) * nx + Math.min(nx - 3, Math.max(2, Math.floor(x / cell)));
+  const tight = cells.map((_, i) => { let n = 0; const x = i % nx, z = (i / nx) | 0; for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) if (a * a + b * b < 7) n += x + a < 1 || z + b < 1 || x + a >= nx - 1 || z + b >= nz - 1 ? 3 : cells[(z + b) * nx + x + a]; return n; });
+  const cost = new Float32Array(cells.length).fill(Infinity), back = new Int32Array(cells.length).fill(-1), open = new Set([at(spots[0])]); cost[at(spots[0])] = 0;
+  while (open.size) {
+    let i = -1; for (const j of open) if (i < 0 || cost[j] < cost[i]) i = j; open.delete(i);
+    const x = i % nx; for (const j of [x ? i - 1 : -1, x < nx - 1 ? i + 1 : -1, i - nx, i + nx]) { if (j < 0 || j >= cells.length) continue; const c = cost[i] + 1 + tight[j] * 2; if (c < cost[j] - 1e-6) { cost[j] = c; back[j] = i; open.add(j); } }
+  }
+  for (const s of spots) for (let i = at(s); i >= 0; i = back[i]) { const x = i % nx, z = (i / nx) | 0; for (let b = -3; b <= 3; b++) for (let a = -3; a <= 3; a++) if (a * a + b * b < 10 && x + a >= 0 && z + b >= 0 && x + a < nx && z + b < nz) cells[(z + b) * nx + x + a] = 0; }
 }

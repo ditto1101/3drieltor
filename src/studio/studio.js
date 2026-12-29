@@ -4,23 +4,28 @@ import { html, render, nothing, t, icon, metres, toast, confirmBox } from '../ui
 import { solvePhoto, solvePanorama, wallProportion } from '../recon/views.js';
 import { openPhoto } from './photo.js';
 import { focalFrom, lensMm } from './lens.js';
-import { Marker, drawRoom } from './marker.js';
+import { Marker, drawRoom, drawFrame } from './marker.js';
 import { mountStage } from '../walk/stage.js';
 import { DEMO } from '../data/api.js';
 
 const WALLS = ['a', 'b', 'c', 'd'], small = matchMedia('(max-width: 700px), (pointer: coarse)');
 const START = [[0.12, 0.12], [0.88, 0.12], [0.88, 0.86], [0.12, 0.86]];
+// A phone short of memory closes the whole page. If that happened during a scan, the next visit marks by hand instead of falling again.
+const risk = { key: 'scan-running', set() { try { localStorage.setItem(this.key, Date.now()); } catch { /* private window */ } }, clear() { try { localStorage.removeItem(this.key); } catch { /* same */ } }, get fell() { try { return Date.now() - (+localStorage.getItem(this.key) || 0) < 864e5; } catch { return false; } } };
+addEventListener('pagehide', () => risk.clear());
 const mean = (v) => (v.length ? v.reduce((a, b) => a + b, 0) / v.length : null);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 export function openStudio({ name = '', taken = [] } = {}) {
-  const S = { screen: 'setup', method: 'photos', height: 2.7, w: null, l: null, photos: {}, pano: null, wall: null, error: '', name, step: null, result: null, start: null, cover: null };
+  const S = { screen: 'setup', method: 'photos', height: 2.7, w: null, l: null, photos: {}, pano: null, wall: null, error: '', name, step: null, result: null, start: null, cover: null, scan: null, found: null };
+  const fell = risk.fell; risk.clear();
   const box = Object.assign(document.createElement('dialog'), { className: 'studio' });
   box.setAttribute('aria-label', t('Room studio')); document.body.append(box);
-  let marker, worker, stage, finish, closed = false, opening = 0, late = false; const result = new Promise((r) => { finish = r; });
+  let marker, worker, scout, stage, finish, closed = false, opening = 0, late = false, scans = 0; const result = new Promise((r) => { finish = r; });
 
   // ---- measuring ------------------------------------------------------------------------------
-  const proportion = (k) => { const p = S.photos[k]; return p && (p.marked || (S.screen === 'mark' && k === S.wall)) ? wallProportion({ corners: p.corners, aspect: p.aspect, focal: p.focal ?? p.exif }) : null; };
+  const proportion = (k) => { const p = S.photos[k]; return p && (p.marked || (S.screen === 'mark' && k === S.wall)) ? wallProportion({ corners: p.corners, aspect: p.aspect, focal: lensOf(p) }) : null; };
+  const lensOf = (p) => p.focal ?? p.exif ?? p.facing?.focal ?? null;
   function measure() {
     if (S.method === 'pano') {
       if (!S.pano) return null;
@@ -28,12 +33,13 @@ export function openStudio({ name = '', taken = [] } = {}) {
       const r = solvePanorama({ corners: S.pano.corners, cameraHeight: k });
       return { ...r.dims, view: r.view, error: r.error };
     }
-    const size = (...walls) => { const v = mean(walls.map(proportion).filter(Boolean)); return v && clamp(v * S.height, 0.8, 30); };
-    return { w: S.w ?? size('a', 'c'), l: S.l ?? size('b', 'd'), h: S.height };
+    // Corners set by hand decide; without them the size found in all photos together.
+    const size = (key, ...walls) => { const own = walls.filter((k) => S.photos[k] && !S.photos[k].auto).map(proportion).filter(Boolean), v = own.length ? mean(own) : S.found?.[key] ?? mean(walls.map(proportion).filter(Boolean)); return v && clamp(v * S.height, 0.8, 30); };
+    return { w: S.w ?? size('w', 'a', 'c'), l: S.l ?? size('l', 'b', 'd'), h: S.height };
   }
   function pose(k) {
     const p = S.photos[k], m = measure(), dims = { w: m.w ?? m.l ?? 4, l: m.l ?? m.w ?? 4, h: m.h };
-    return { dims, ...solvePhoto({ wall: k, corners: p.corners, dims, aspect: p.aspect, focal: p.focal ?? p.exif }) };
+    return { dims, ...solvePhoto({ wall: k, corners: p.corners, dims, aspect: p.aspect, focal: lensOf(p) }) };
   }
   // Fit: how far the marked corners are from where the measured room puts them.
   const grade = (e) => (e < 0.006 ? 'good' : e < 0.018 ? 'fair' : 'poor');
@@ -54,7 +60,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
         } else {
           if (p.aspect > 1.9 && p.aspect < 2.1) throw new Error(t('This looks like a 360° photo. Switch to “One 360° photo” above.'));
           slot ??= WALLS.find((w) => !S.photos[w]) ?? 'a';
-          S.photos[slot] = { canvas: p.canvas, aspect: p.aspect, exif: p.focal, focal: null, corners: START.map((c) => [...c]), marked: false };
+          S.photos[slot] = { canvas: p.canvas, aspect: p.aspect, exif: p.focal, focal: null, corners: START.map((c) => [...c]), marked: false, touched: false, auto: false };
           first ??= slot; slot = undefined;
         }
       } catch (e) { S.error = e.message; }
@@ -62,8 +68,59 @@ export function openStudio({ name = '', taken = [] } = {}) {
     }
     clearTimeout(slow); if (closed) return; if (!opening) late = false;
     // Someone who moved on while a photo was opening is not pulled away from what they are doing.
-    if (first && S.screen === 'setup' && S.method === method) mark(first); else draw();
+    if (method === 'photos' && first) scan();
+    if (first === 'pano' && S.screen === 'setup' && S.method === method) mark(first); else draw();
   }
+
+  // ---- finding the corners ----------------------------------------------------------------------
+  // All photos are looked at together, so that every new photo helps the others. The owner may already be marking meanwhile.
+  function scan() {
+    const keys = WALLS.filter((k) => S.photos[k]), photos = keys.map((k) => S.photos[k]);
+    if (S.scan && S.scan.photos.length === photos.length && photos.every((p) => S.scan.photos.includes(p)) && S.scan.state !== 'failed') return S.scan.done;
+    const before = S.scan?.state === 'busy' ? S.scan : null; before?.end();
+    if (!photos.length) { scout?.terminate(); scout = null; S.scan = S.found = null; return undefined; }
+    const job = { photos, id: ++scans, state: 'busy', step: before?.step ?? 'model', part: before?.part ?? 0, size: before?.size }; job.done = new Promise((r) => { job.end = () => { if (S.scan === job) risk.clear(); r(); }; }); S.scan = job;
+    const fail = (why) => { if (S.scan !== job) return job.end(); console.warn('scan:', why); scout?.terminate(); scout = null; job.state = 'failed'; if (!closed) draw(); return job.end(); };
+    job.fail = fail; if (fell) { job.state = 'failed'; job.end(); return job.done; }
+    risk.set();
+    (async () => {
+      const send = await Promise.all(photos.map(async (p) => { const k = Math.min(1, 1400 / p.canvas.width); return { bitmap: await createImageBitmap(p.canvas, { resizeWidth: Math.round(p.canvas.width * k), resizeHeight: Math.round(p.canvas.height * k), resizeQuality: 'high' }), focal: p.exif }; }));
+      if (S.scan !== job || closed) return;
+      scout ??= new Worker(new URL('../recon/worker.js', import.meta.url), { type: 'module' });
+      scout.onerror = (e) => S.scan?.fail?.(e.message);
+      scout.onmessage = ({ data }) => {
+        if (S.scan?.id !== data.id || S.scan.state !== 'busy') return; // about photos that are no longer there
+        const job = S.scan;
+        if (data.step) { Object.assign(job, data); if (S.screen === 'build') { S.step = data; drawStep(); } else sayScan(); return; }
+        if (!data.scanned) return job.fail(data.why);
+        settle(job, data.scanned); job.end();
+      };
+      scout.postMessage({ photos: send, id: job.id, careful: small.matches }, send.map((s) => s.bitmap));
+    })().catch(fail);
+    return job.done;
+  }
+  function settle(job, { photos, dims }) {
+    job.photos.forEach((p, i) => { p.seen = photos[i].seen; p.facing = photos[i].facing ?? null; p.look = photos[i].look; });
+    job.state = dims ? 'done' : 'none'; S.found = null;
+    if (dims) {
+      const slotOf = (p) => WALLS.find((k) => S.photos[k] === p), looks = job.photos.map((p) => p.look), unique = new Set(looks).size === looks.length;
+      if (unique && !job.photos.some((p) => p.touched)) S.photos = Object.fromEntries(job.photos.map((p) => [WALLS[p.look], p]).sort());
+      // Photos the owner has put on walls themselves stay there; the found corners are used as far as both agree.
+      const turn = (WALLS.indexOf(slotOf(job.photos[0])) - looks[0] + 4) % 4, fits = (p) => WALLS[(p.look + turn) % 4] === slotOf(p);
+      S.found = turn % 2 ? { w: dims.l, l: dims.w } : { w: dims.w, l: dims.l };
+      job.photos.forEach((p, i) => { if (!p.touched && fits(p)) Object.assign(p, { corners: photos[i].corners, marked: true, auto: true }); });
+      if (!unique) job.twins = job.photos.filter((p, i) => looks.indexOf(p.look) !== i || looks.lastIndexOf(p.look) !== i).map(slotOf).sort();
+    }
+    if (S.screen === 'mark' && S.wall !== 'pano') { const p = S.photos[S.wall]; if (!p) S.screen = 'setup'; if (!p?.touched) shown = null; }
+    if (!closed && S.screen !== 'build') draw();
+  }
+  const scanText = () => {
+    const s = S.scan, w = (k) => k.toUpperCase();
+    if (s.state === 'busy') return s.step === 'model' ? (s.part ? `${t('Getting the depth model')}: ${Math.round(s.part * 100)}%${s.size ? ` ${t('of {n} MB', { n: Math.round(s.size / 1e6) })}` : ''}` : t('Getting the depth model')) : t('Looking for the corners of the walls');
+    if (s.twins) return t('Photos {a} show the same wall. Take one photo of every wall.', { a: s.twins.map(w).join(', ') });
+    return { done: t('The corners were found. Open a photo to check them.'), none: t('The corners could not be found in these photos. Mark them yourself.'), failed: t('The corners could not be looked for on this device. Mark them yourself.') }[s.state];
+  };
+  let said = ''; const sayScan = () => { const now = scanText(); if (now !== said && S.screen === 'setup') { said = now; draw(); } };
   async function sample() {
     S.error = '';
     try {
@@ -71,7 +128,8 @@ export function openStudio({ name = '', taken = [] } = {}) {
       const get = async (f) => openPhoto(await fetch(`demo/photos/${f}`).then((r) => { if (!r.ok) throw new Error(); return r.blob(); }), 6144);
       if (S.method === 'pano') { const p = await get('360.jpg'); S.pano = { canvas: p.canvas, corners: spec.pano.map(([u, top, bottom]) => ({ u, top, bottom })), marked: true }; } else {
         S.w = S.l = null;
-        await Promise.all(WALLS.map(async (k) => { const p = await get(`${k}.jpg`); S.photos[k] = { canvas: p.canvas, aspect: p.aspect, exif: p.focal, focal: null, corners: spec.corners[k], marked: true }; }));
+        await Promise.all(WALLS.map(async (k) => { const p = await get(`${k}.jpg`); S.photos[k] = { canvas: p.canvas, aspect: p.aspect, exif: p.focal, focal: null, corners: spec.corners[k], marked: true, touched: true, auto: false }; }));
+        scan();
       }
     } catch { S.error = t('The sample photos did not load. Try again.'); }
     draw();
@@ -83,11 +141,11 @@ export function openStudio({ name = '', taken = [] } = {}) {
   function slot(k) {
     const p = S.photos[k], d = drop(k), name = t('Wall {w}', { w: k.toUpperCase() });
     if (!p) return html`<label class="slot empty" style="grid-area:${k}" @dragover=${d.over} @dragleave=${d.out} @drop=${d.drop}>${picker(k, false)}${icon('photo')}<b>${name}</b><span>${{ a: t('Any wall you like'), b: t('Turn right'), c: t('Turn right again'), d: t('And once more') }[k]}</span></label>`;
-    const g = p.marked ? grade(pose(k).error) : null;
+    const g = p.marked && !p.auto ? grade(pose(k).error) : null, wait = !p.marked && S.scan?.state === 'busy';
     return html`<div class="slot" style="grid-area:${k}" @dragover=${d.over} @dragleave=${d.out} @drop=${d.drop}>
       <button class="pic" @click=${() => mark(k)} aria-label="${name}: ${t('adjust the corners')}">${thumb(k)}<svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><polygon points=${p.corners.map((c) => c.join()).join(' ')} vector-effect="non-scaling-stroke" /></svg></button>
-      <p><b>${name}</b><span class="fit" data-g=${g ?? 'none'}>${g ? { good: t('Fits'), fair: t('Nearly fits'), poor: t('Does not fit') }[g] : t('Mark the corners')}</span>
-        <button class="x" aria-label="${t('Remove the photo of wall {w}', { w: k.toUpperCase() })}" @click=${() => { delete S.photos[k]; draw(); }}>${icon('trash')}</button></p></div>`;
+      <p><b>${name}</b><span class="fit" data-g=${g ?? (p.auto ? 'good' : wait ? 'wait' : 'none')}>${g ? { good: t('Fits'), fair: t('Nearly fits'), poor: t('Does not fit') }[g] : p.auto ? t('Corners found') : wait ? t('Looking…') : t('Mark the corners')}</span>
+        <button class="x" aria-label="${t('Remove the photo of wall {w}', { w: k.toUpperCase() })}" @click=${() => { delete S.photos[k]; scan(); draw(); }}>${icon('trash')}</button></p></div>`;
   }
   function size(key, label, m, note) {
     const own = S[key] != null, v = m?.[key];
@@ -106,6 +164,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
           : html`<ul class="tips"><li>${t('Take it from the middle of the room with a 360° camera or a phone app that makes full spheres.')}</li><li>${t('The room is measured from this one photo.')}</li></ul>`}
           <div class="sizes">${size('height', t('Ceiling height'), { height: S.height }, t('The only thing you need to measure'))}${S.method === 'photos' ? html`${size('w', t('Width, walls A and C'), m)}${size('l', t('Length, walls B and D'), m)}` : nothing}</div>
           ${S.error ? html`<p class="note bad" role="alert">${icon('close')}<span>${S.error}</span></p>` : nothing}
+          ${S.method === 'photos' && S.scan ? html`<p class="note scan ${S.scan.twins || ['none', 'failed'].includes(S.scan.state) ? 'bad' : S.scan.state === 'busy' ? 'busy' : ''}" role="status">${icon(S.scan.state === 'busy' ? 'spin' : S.scan.state === 'done' && !S.scan.twins ? 'check' : 'photo')}<span>${scanText()}</span></p>` : nothing}
           ${S.method === 'photos' && n && n < 4 ? html`<p class="note">${icon('photo')}<span>${t('Walls without a photo will be painted in the average colour of the room.')}</span></p>` : nothing}
         </div>
         ${S.method === 'photos' ? html`<div class="net">${WALLS.map(slot)}
@@ -129,7 +188,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
         <div class="head"><h2>${pano ? t('Drag the points onto the four corners of the room') : t('Drag the points onto the corners of wall {w}', { w: k.toUpperCase() })}</h2><p>${pano ? t('Each line is one corner of the room: top point at the ceiling, bottom point at the floor. Start with the left edge of any wall.') : t('Top points where the wall meets the ceiling, bottom points where it meets the floor. A corner may lie outside the picture.')}</p></div>
         <div class="canvas-host ${pano ? 'wide' : ''}"><div></div></div>
         <div class="under"><p class="fit-line" role="status"></p>
-          ${pano ? nothing : html`<label class="lens"><span>${t('Lens')}</span><input type="range" min="10" max="60" step="0.5" @input=${(e) => { p.focal = focalFrom(+e.target.value, p.aspect); marker.draw(); }} /><output class="num"></output><button class="text" type="button" @click=${() => { p.focal = null; marker.draw(); }}>${t('Automatic')}</button></label>`}</div>
+          ${pano ? nothing : html`<label class="lens"><span>${t('Lens')}</span><input type="range" min="10" max="60" step="0.5" @input=${(e) => { p.focal = focalFrom(+e.target.value, p.aspect); p.touched = true; p.auto = false; marker.draw(); }} /><output class="num"></output><button class="text" type="button" @click=${() => { p.focal = null; marker.draw(); }}>${t('Automatic')}</button></label>`}</div>
       </div>
       <footer><button class="btn ghost" @click=${() => { S.screen = 'setup'; draw(); }}>${icon('back')}${t('All photos')}</button><span class="grow"></span><button class="btn" @click=${done}>${icon('check')}${rest.length ? t('Next: wall {w}', { w: rest[0].toUpperCase() }) : t('Done')}</button></footer>`;
   }
@@ -149,11 +208,14 @@ export function openStudio({ name = '', taken = [] } = {}) {
     }
     const p = S.photos[k], pts = p.corners.map(([x, y], i) => ({ x, y, label: [t('Top left corner'), t('Top right corner'), t('Bottom right corner'), t('Bottom left corner')][i] }));
     const range = box.querySelector('.lens input'), out = box.querySelector('.lens output');
-    marker = new Marker(host, { canvas: p.canvas, points: pts, onChange: () => { p.corners = pts.map((q) => [q.x, q.y]); }, draw: (c, px) => {
+    marker = new Marker(host, { canvas: p.canvas, points: pts, onChange: () => { p.corners = pts.map((q) => [q.x, q.y]); p.touched = true; p.auto = false; }, draw: (c, px) => {
       const s = pose(k), ok = s.dims.w && convex(p.corners);
       c.fillStyle = 'rgba(47,91,208,.2)'; c.beginPath(); p.corners.forEach((q, i) => (i ? c.lineTo(...px(q)) : c.moveTo(...px(q)))); c.closePath(); c.fill();
-      if (ok) { drawRoom(c, s.view, s.dims, px, { color: 'rgba(5,14,38,.55)', width: 5 }); drawRoom(c, s.view, s.dims, px, { width: 2 }); say(grade(s.error)); } else { line.dataset.g = 'poor'; line.textContent = t('The points are crossed. Put each one on its own corner.'); }
-      const mm = lensMm(p.focal ?? p.exif ?? s.focal, p.aspect); range.value = mm; out.textContent = `${Math.round(mm)} mm${p.focal ? '' : p.exif ? `, ${t('from the photo')}` : `, ${t('estimated')}`}`;
+      if (ok) {
+        // The lines always start in the points. Their direction comes from the straight edges of the photo, if those were found.
+        const own = p.facing && !p.focal && p.look !== undefined, look = own ? { ...p.facing, turned: p.facing.yaw - (p.look * Math.PI) / 2 } : { ...s.view, turned: s.view.yaw - (WALLS.indexOf(k) * Math.PI) / 2 };
+        drawFrame(c, p.corners, { ...look, aspect: p.aspect }, px, { color: 'rgba(5,14,38,.55)', width: 5 }); drawFrame(c, p.corners, { ...look, aspect: p.aspect }, px, { width: 2 }); say(grade(s.error)); } else { line.dataset.g = 'poor'; line.textContent = t('The points are crossed. Put each one on its own corner.'); }
+      const mm = lensMm(lensOf(p) ?? s.focal, p.aspect); range.value = mm; out.textContent = `${Math.round(mm)} mm${p.focal ? '' : p.exif ? `, ${t('from the photo')}` : `, ${t('estimated')}`}`;
     } });
   }
   const measureAs = (corners) => { const keep = S.pano.corners; S.pano.corners = corners; try { return measure(); } finally { S.pano.corners = keep; } };
@@ -161,11 +223,17 @@ export function openStudio({ name = '', taken = [] } = {}) {
   // ---- building -------------------------------------------------------------------------------
   const STEPS = ['model', 'depth', 'surfaces', 'furniture', 'packing'];
   async function build() {
+    if (S.method === 'photos') {
+      S.screen = 'build'; S.step = { step: S.scan?.step ?? 'model', part: S.scan?.part ?? 0 }; S.error = ''; draw();
+      await scan(); if (closed || S.screen !== 'build') return; // stopped meanwhile
+      scout?.terminate(); scout = null; // its memory is needed now
+    }
     const m = measure(), dims = { w: m.w, l: m.l, h: m.h };
     if (S.method === 'pano') S.pano.corners = unwrap(S.pano.corners);
-    const shots = S.method === 'pano' ? [{ canvas: S.pano.canvas, view: measure().view }] : WALLS.filter((k) => S.photos[k]).map((k) => ({ canvas: S.photos[k].canvas, view: pose(k).view }));
-    S.screen = 'build'; S.step = { step: 'model', part: 0 }; S.error = ''; draw();
-    const send = await Promise.all(shots.map(async ({ canvas, view }) => ({ bitmap: await createImageBitmap(canvas), view: JSON.parse(JSON.stringify(view)) })));
+    const shots = S.method === 'pano' ? [{ canvas: S.pano.canvas, view: measure().view }] : WALLS.filter((k) => S.photos[k]).map((k) => ({ canvas: S.photos[k].canvas, view: pose(k).view, seen: S.photos[k].seen }));
+    const blind = S.method === 'photos' && !shots.some((s) => s.seen);
+    S.screen = 'build'; S.step = { step: S.method === 'pano' ? 'model' : 'surfaces', part: 0 }; S.error = ''; draw();
+    const send = await Promise.all(shots.map(async ({ canvas, view, seen }) => ({ bitmap: await createImageBitmap(canvas), view: JSON.parse(JSON.stringify(view)), seen })));
     worker?.terminate(); worker = new Worker(new URL('../recon/worker.js', import.meta.url), { type: 'module' });
     const fail = (why) => { console.error(why); worker?.terminate(); worker = null; S.screen = 'setup'; S.error = t('The room could not be built on this device. Close other tabs and try again, or use smaller photos.'); draw(); };
     worker.onerror = (e) => fail(e.message);
@@ -173,9 +241,9 @@ export function openStudio({ name = '', taken = [] } = {}) {
       if (data.error) return fail(data.error);
       if (data.step) { S.step = data; drawStep(); return; }
       const { glb, extras, plain } = data.done; worker.terminate(); worker = null;
-      S.result = { blob: new Blob([glb], { type: 'model/gltf-binary' }), extras, plain, dims: extras.dims }; S.start = S.cover = null; S.screen = 'result'; draw();
+      S.result = { blob: new Blob([glb], { type: 'model/gltf-binary' }), extras, plain: plain || blind, dims: extras.dims }; S.start = S.cover = null; S.screen = 'result'; draw();
     };
-    worker.postMessage({ shots: send, dims, furniture: true }, send.map((s) => s.bitmap));
+    worker.postMessage({ shots: send, dims, furniture: S.method === 'pano' }, send.map((s) => s.bitmap));
   }
   const cancel = () => { worker?.terminate(); worker = null; S.screen = 'setup'; draw(); };
   function building() {
@@ -238,7 +306,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
     close(null);
   }
   function close(value) {
-    closed = true; marker?.destroy(); worker?.terminate(); stage?.destroy(); if (S.coverUrl) URL.revokeObjectURL(S.coverUrl);
+    closed = true; risk.clear(); marker?.destroy(); worker?.terminate(); scout?.terminate(); stage?.destroy(); if (S.coverUrl) URL.revokeObjectURL(S.coverUrl);
     box.close(); box.remove(); document.documentElement.style.overflow = ''; finish(value);
   }
   box.addEventListener('cancel', (e) => { e.preventDefault(); ask(); });

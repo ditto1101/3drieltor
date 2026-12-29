@@ -30,14 +30,14 @@ export function bakeSurfaces(shots, dims) {
     mask: s.ratio && { w: s.ratio.w, h: s.ratio.h, data: grownMask(s.ratio, s.view.type === 'panorama') },
   }));
   const gains = matchExposure(views, dims);
+  views.forEach((s, i) => { if (gains[i].some((g) => Math.abs(g - 1) > 0.01)) s.image = shots[i].image = developed(s.image, gains[i]); });
   const result = {};
   for (const name of SURFACES) {
     const f = surface(name, dims);
     const { w, h } = textureSize(f);
     const color = new Float32Array(w * h * 3), weight = new Float32Array(w * h), clear = new Float32Array(w * h);
     const uv = [0, 0, 0], c = [0, 0, 0];
-    views.forEach((s, vi) => {
-      const g = gains[vi];
+    views.forEach((s) => {
       const near = Math.abs(f.n[0] * (s.view.pos[0] - f.o[0]) + f.n[1] * (s.view.pos[1] - f.o[1]) + f.n[2] * (s.view.pos[2] - f.o[2]));
       for (let y = 0, i = 0; y < h; y++) {
         const t = (y + 0.5) / h;
@@ -54,7 +54,7 @@ export function bakeSurfaces(shots, dims) {
           const edge = s.wrap ? 1 : Math.min(1, Math.min(uv[0], 1 - uv[0], uv[1], 1 - uv[1]) * 12);
           const k = (density * density * density * density * edge * edge + 1e-9) * open * open;
           sampleColor(s.image, uv[0], uv[1], s.wrap, c);
-          color[i * 3] += c[0] * g[0] * k; color[i * 3 + 1] += c[1] * g[1] * k; color[i * 3 + 2] += c[2] * g[2] * k;
+          color[i * 3] += c[0] * k; color[i * 3 + 1] += c[1] * k; color[i * 3 + 2] += c[2] * k;
           weight[i] += k; clear[i] = Math.max(clear[i], open);
         }
       }
@@ -82,43 +82,60 @@ function average(images) {
 }
 function paint(im, c) { for (let i = 0; i < im.data.length; i += 4) for (let k = 0; k < 3; k++) im.data[i + k] = c[k]; }
 
-// Phones expose every shot differently. Compare photos where they see the same spot and even them out.
+// Phones expose every shot differently. Compare photos where they see the same spot and even them out. A plain factor would
+// burn the windows out, so brightness moves along a curve that keeps black black and white white: factor g near black, 1 / g near white.
+// That is `bend` 1, the way phones do it. A plain camera only multiplies: `bend` 0. The photos themselves show which it is.
+const tone = (v, bend) => { const x = Math.min(0.985, Math.max(0.015, v / 255)); return Math.log(x / (1 - bend * x)); };
+export const curve = (g, bend = 1) => { const t = new Float32Array(256); for (let i = 0; i < 256; i++) t[i] = Math.min(255, (g * i) / (1 + bend * (g - 1) * (i / 255))); return t; };
+// Near black and near white a tiny difference is a huge step on that curve, so mid tones say most.
+const sure = (c) => { const x = (c[0] + c[1] + c[2]) / 765; return (4 * x * (1 - x)) ** 2; };
 function matchExposure(views, dims) {
-  const n = views.length;
-  const gains = views.map(() => [1, 1, 1]);
-  if (n < 2) return gains;
-  const pairs = [];
-  const uv = [0, 0, 0];
+  const n = views.length, same = views.map(() => [1, 1, 1]);
+  if (n < 2) return same;
+  const pairs = [], uv = [0, 0, 0];
   for (const name of SURFACES) {
     const f = surface(name, dims);
-    for (let a = 0.05; a < 1; a += 0.06) for (let b = 0.05; b < 1; b += 0.06) {
-      const p = pointOn(f, a, b);
-      const seen = [];
+    for (let a = 0.03; a < 1; a += 0.045) for (let b = 0.03; b < 1; b += 0.045) {
+      const p = pointOn(f, a, b), seen = [];
       views.forEach((s, i) => {
         if (!s.view.project(p[0], p[1], p[2], uv)) return;
         if (s.mask && sample(s.mask, uv[0], uv[1], s.wrap) > 0) return;
-        const c = [0, 0, 0]; sampleColor(s.image, uv[0], uv[1], s.wrap, c);
-        if (Math.min(...c) > 12 && Math.max(...c) < 245) seen.push([i, c.map(Math.log)]);
+        // A small neighbourhood, because photos do not agree to the pixel.
+        const c = [0, 0, 0], q = [0, 0, 0]; for (const [dx, dy] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) { sampleColor(s.image, Math.min(1, Math.max(0, uv[0] + dx * 0.004)), Math.min(1, Math.max(0, uv[1] + dy * 0.006)), s.wrap, q); for (let k = 0; k < 3; k++) c[k] += q[k] / 5; }
+        if (Math.max(...c) > 7 && Math.min(...c) < 246) seen.push([i, c, sure(c)]);
       });
       for (let i = 0; i < seen.length; i++) for (let j = i + 1; j < seen.length; j++) pairs.push([seen[i], seen[j]]);
     }
   }
-  if (pairs.length < 12) return gains;
-  for (let k = 0; k < 3; k++) {
+  if (pairs.length < 12) return same;
+  const solve = (value, limit) => {
     const g = new Array(n).fill(0);
-    for (let it = 0; it < 60; it++) {
-      const num = new Array(n).fill(0), den = new Array(n).fill(pairs.length * 0.05 + 1);
-      for (const [[i, ci], [j, cj]] of pairs) {
-        const e = ci[k] + g[i] - (cj[k] + g[j]);
-        const w = Math.abs(e) < 0.5 ? 1 : 0.1;
-        num[i] += w * (cj[k] + g[j] - ci[k]); den[i] += w;
-        num[j] += w * (ci[k] + g[i] - cj[k]); den[j] += w;
+    for (const loose of [2, 1, 0.5]) for (let it = 0; it < 40; it++) {
+      const num = new Array(n).fill(0), den = new Array(n).fill(pairs.length * 0.01 + 1);
+      for (const [[i, ci, si], [j, cj, sj]] of pairs) {
+        const a = value(ci), b = value(cj), e = a + g[i] - (b + g[j]), w = Math.min(si, sj) / (1 + (e / loose) ** 2) ** 2;
+        num[i] += w * (b + g[j] - a); den[i] += w; num[j] += w * (a + g[i] - b); den[j] += w;
       }
       for (let i = 0; i < n; i++) g[i] = num[i] / den[i];
     }
-    g.forEach((v, i) => { gains[i][k] = Math.exp(Math.min(0.5, Math.max(-0.5, v))); });
+    return g.map((v) => Math.min(limit, Math.max(-limit, v)));
+  };
+  let best = null;
+  for (const bend of [1, 0.75, 0.4, 0]) {
+    const mean = (c) => (tone(c[0], bend) + tone(c[1], bend) + tone(c[2], bend)) / 3, light = solve(mean, 1.7), gains = views.map(() => Object.assign([1, 1, 1], { bend }));
+    for (let k = 0; k < 3; k++) solve((c) => tone(c[k], bend) - mean(c), 0.3).forEach((v, i) => { gains[i][k] = Math.exp(light[i] + v); });
+    // How different the same spot still looks in two photos.
+    const maps = gains.map((g) => g.map((v) => curve(v, bend))); let off = 0;
+    for (const [[i, a], [j, b]] of pairs) for (let k = 0; k < 3; k++) { const x = maps[i][k][Math.round(a[k])], y = maps[j][k][Math.round(b[k])], e = (x - y) / (x + y + 30); off += (e * e) / (e * e + 0.004); }
+    if (!best || off < best.off * 0.97) best = { off, gains };
   }
-  return gains;
+  return best.gains;
+}
+// The photo as it will be shown.
+export function developed(image, gain) {
+  const t = gain.map((g) => curve(g, gain.bend)), { w, h, data } = image, out = new Uint8ClampedArray(data.length);
+  for (let i = 0; i < data.length; i += 4) { out[i] = t[0][data[i]]; out[i + 1] = t[1][data[i + 1]]; out[i + 2] = t[2][data[i + 2]]; out[i + 3] = 255; }
+  return { w, h, data: out };
 }
 
 /**
@@ -128,7 +145,7 @@ function matchExposure(views, dims) {
 // On walls the first `across` steps look sideways only: behind an armchair there is more of the same
 // wall, not the garden from the window above it.
 export function fillHoles(color, weight, w, h, across = 0) {
-  const levels = [{ w, h, c: color, a: weight }];
+  const levels = [{ w, h, c: color, a: typical(color, weight, w, h, across ? 8 : 1) }];
   while (levels.at(-1).w > 2 || levels.at(-1).h > 2) {
     const p = levels.at(-1), flat = levels.length <= across && p.w > 8, nw = Math.max(1, p.w >> 1), nh = flat ? p.h : Math.max(1, p.h >> 1), rows = flat ? 1 : 2;
     p.rows = rows;
@@ -147,7 +164,7 @@ export function fillHoles(color, weight, w, h, across = 0) {
   for (let l = levels.length - 2; l >= 0; l--) {
     const p = levels[l], q = levels[l + 1];
     for (let y = 0; y < p.h; y++) for (let x = 0; x < p.w; x++) {
-      const i = y * p.w + x, a = p.a[i];
+      const i = y * p.w + x, a = l ? p.a[i] : weight[i];
       if (a >= 1) continue;
       const fx = Math.min(q.w - 1, Math.max(0, x / 2 - 0.25)), fy = p.rows === 1 ? y : Math.min(q.h - 1, Math.max(0, y / 2 - 0.25));
       const x0 = fx | 0, y0 = fy | 0, x1 = Math.min(q.w - 1, x0 + 1), y1 = Math.min(q.h - 1, y0 + 1), tx = fx - x0, ty = fy - y0;
@@ -161,6 +178,14 @@ export function fillHoles(color, weight, w, h, across = 0) {
   const out = new Uint8ClampedArray(w * h * 4);
   for (let i = 0; i < w * h; i++) { out[i * 4] = color[i * 3]; out[i * 4 + 1] = color[i * 3 + 1]; out[i * 4 + 2] = color[i * 3 + 2]; out[i * 4 + 3] = 255; }
   return { w, h, data: out };
+}
+
+// What lies under furniture looks like most of the floor, not like the dark or coloured rim right next to the furniture.
+// A wall is compared at the same height only (in `bands`): below a window there is wall, not more window.
+function typical(color, weight, w, h, bands) {
+  const middle = (from, to) => { const v = [[], [], []]; for (let i = from; i < to; i += 23) if (weight[i] >= 1) for (let k = 0; k < 3; k++) v[k].push(color[i * 3 + k]); return v[0].length < 60 ? null : v.map((c) => c.sort((a, b) => a - b)[c.length >> 1]); };
+  const all = middle(0, w * h) ?? [0, 0, 0], row = (b) => Math.min(h, Math.max(0, Math.round((b * h) / bands))) * w, mids = Array.from({ length: bands }, (_, b) => middle(row(b - 0.5), row(b + 1.5)) ?? all);
+  return weight.map((a, i) => { if (!a) return 0; const mid = mids[Math.floor((((i / w) | 0) * bands) / h)]; return a * (0.004 + Math.exp(-((color[i * 3] - mid[0]) ** 2 + (color[i * 3 + 1] - mid[1]) ** 2 + (color[i * 3 + 2] - mid[2]) ** 2) / 1800)); });
 }
 
 // Copies the fine texture (boards, carpet, plaster) of the calmest fully visible square into the filled parts.

@@ -1,5 +1,5 @@
 // Photos in, walkable room out. Runs the same in a browser worker and in Node.
-import { depthTiles, ratioMap } from './depth.js';
+import { depthTiles, ratioMap, photoRatio } from './depth.js';
 import { bakeSurfaces } from './bake.js';
 import { buildRelief, trimTexture, occupancy } from './relief.js';
 import { writeGlb, surfaceMesh, SURFACES } from './glb.js';
@@ -11,7 +11,7 @@ import { simplify, ready } from './compact.js';
  */
 export async function buildRoom({ shots, dims, estimateDepth, encodeJpeg, onStep = () => {} }) {
   await ready;
-  const work = shots.map((s) => ({ ...s, ratio: null }));
+  const work = shots.map((s) => ({ ...s, ratio: s.seen ? photoRatio(s.view, s.seen, dims) : null }));
   if (estimateDepth) {
     const all = work.map((s) => depthTiles(s.view, s.image));
     const total = all.reduce((n, t) => n + t.length, 0);
@@ -33,23 +33,25 @@ export async function buildRoom({ shots, dims, estimateDepth, encodeJpeg, onStep
   await tick();
   const meshes = [];
   for (const name of SURFACES) meshes.push({ name, ...surfaceMesh(name, dims), jpeg: await encodeJpeg(surfaces[name].image, 0.82) });
-  const reliefs = [];
+  // Photos that carry their own full camera are layered by the viewer (walk/layers.js); others are cut to fit each other here.
+  const reliefs = [], layered = work.length > 1 && work.every((s) => s.view.type === 'photo' && s.ratio);
   for (const [i, s] of work.entries()) {
     if (!s.ratio) continue;
-    const m = buildRelief(s, dims, work.length > 1 ? work : []);
-    if (m.indices.length < 180) continue;
+    const m = buildRelief(s, dims, layered ? [] : work);
+    // A photo of a bare wall has no furniture, but the viewer still paints the walls with it: it comes along on one empty triangle.
+    if (m.indices.length < 180) { if (layered) reliefs.push({ name: `furniture_${i}`, positions: new Float32Array(9).fill(0.01), uvs: new Float32Array(6), indices: new Uint32Array([0, 1, 2]), doubleSided: true, jpeg: await encodeJpeg(s.image, 0.8) }); continue; }
     const pano = s.view.type === 'panorama';
-    reliefs.push({ name: `furniture_${i}`, full: m, ...simplify(m), doubleSided: true, jpeg: await encodeJpeg(trimTexture(s, pano ? 4096 : 2048), 0.8) });
+    reliefs.push({ name: `furniture_${i}`, full: m, ...simplify(m), doubleSided: true, jpeg: await encodeJpeg(work.length > 1 ? s.image : trimTexture(s, pano ? 4096 : 2048), 0.8) });
   }
   onStep('packing', 0);
   await tick();
-  const grid = occupancy(reliefs.map((r) => r.full), dims);
+  const grid = occupancy(reliefs.filter((r) => r.full).map((r) => r.full), dims, work);
   const extras = {
-    dims, coverage: +coverage.toFixed(3), grid,
-    shots: work.map(({ view: v }) => ({ type: v.type, pos: v.pos, yaw: v.yaw })),
+    dims, coverage: +coverage.toFixed(3), grid, layered,
+    shots: work.map(({ view: v }) => (v.type === 'photo' ? { type: v.type, pos: v.pos, yaw: v.yaw, pitch: v.pitch, roll: v.roll, focal: v.focal, aspect: v.aspect } : { type: v.type, pos: v.pos, yaw: v.yaw })),
     surfaces: Object.fromEntries(SURFACES.map((n) => [n, +surfaces[n].coverage.toFixed(3)])),
   };
-  return { glb: writeGlb({ meshes: [...meshes, ...reliefs], extras, dims }), extras, ratios: work.map((s) => s.ratio), surfaces, triangles: reliefs.map((r) => [r.full.indices.length / 3, r.indices.length / 3]), textureBytes: [...meshes, ...reliefs].map((m) => m.jpeg.length) };
+  return { glb: writeGlb({ meshes: [...meshes, ...reliefs], extras, dims }), extras, ratios: work.map((s) => s.ratio), surfaces, triangles: reliefs.map((r) => [(r.full ?? r).indices.length / 3, r.indices.length / 3]), textureBytes: [...meshes, ...reliefs].map((m) => m.jpeg.length) };
 }
 
 const tick = () => new Promise((r) => setTimeout(r));

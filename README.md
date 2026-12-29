@@ -8,7 +8,7 @@ On GitHub Pages the site is a demo: accounts, homes and approvals work, but they
 
 ## What it does
 
-- **Photos to a room.** Four ordinary photos (one per wall) or one 360° photo. The owner drags points onto the wall corners and types the ceiling height; width and length are measured from the photos. JPEG, PNG, WebP and HEIC (iPhone, Samsung and others) all work, in every browser.
+- **Photos to a room.** Four ordinary photos (one per wall) or one 360° photo. With four photos the site finds the wall corners itself and puts each photo on its wall; the owner checks them, drags a point where needed, and types the ceiling height. Width and length are measured from the photos. On a 360° photo the owner marks the corners. JPEG, PNG, WebP and HEIC (iPhone, Samsung and others) all work, in every browser.
 - **Walk.** Arrow keys or WASD, drag to look, click the floor or the plan to go there, joystick on phones, view from above. The plan shows your position, where you look and the distance to all four walls.
 - **Moderation.** Every proposed home waits for an administrator, who walks through it and compares it with the original photos. Any later edit goes back to the queue. An owner's phone number is shown only to people who signed in.
 
@@ -37,18 +37,20 @@ Browser test of the whole journey (needs Python Playwright): `python3 test/brows
 
 ## How a photo becomes a room
 
-1. `src/recon/views.js`: the four corners of a wall give the camera position, and with the ceiling height the size of the room.
-2. `src/recon/depth.js`: [Depth Anything V2](https://huggingface.co/onnx-community/depth-anything-v2-small) runs in the browser (WebGPU, otherwise WebAssembly). Its relative depth is pinned to metres by the known walls.
+1. `src/recon/scan.js`, `align.js`, `edges.js`: [Depth Anything 3](https://huggingface.co/onnx-community/depth-anything-v3-small) looks at all photos together in the browser (WebGPU, otherwise WebAssembly). Straight lines in each photo give the direction of its camera, one box is fitted to all photos at once, and its edges are pulled onto the real edges in the pictures. That gives the corners.
+2. `src/recon/views.js`: the four corners of a wall give the camera position, and with the ceiling height the size of the room. `depth.js` pins the depth to metres, surface by surface. A 360° photo goes through [Depth Anything V2](https://huggingface.co/onnx-community/depth-anything-v2-small) instead, window by window.
 3. `src/recon/bake.js`, `relief.js`: walls, floor and ceiling are painted from the photos without the furniture; furniture becomes its own mesh.
-4. `src/recon/glb.js`: everything is packed into one GLB of about 1 MB with the floor map for walking.
+4. `src/recon/glb.js`: everything is packed into one GLB of 1 to 3 MB with the floor map for walking.
+5. `src/walk/layers.js`: a room made of several photos is shown in layers. The photo that suits your view best is shown whole, the others fill in what it could not see, and one gives way to the next as you walk.
 
 ## Good to know
 
 - HEIC photos are opened by the browser itself where it can (Safari); elsewhere a decoder of about 0.5 MB is downloaded the first time one is chosen. The photo is still not sent anywhere for that.
 - Measuring accuracy in simulation: with corners marked within 0.5% of the photo width, half of the rooms are measured within about 1% and nine in ten within 3% (6% when the lens is unknown). It has not been compared with a tape measure in real homes yet.
 - The room is modelled as a box. L-shaped rooms and sloping ceilings come out simplified.
+- Furniture is seen only from where the photos were taken. From those spots a room looks like the photos; in between, things close to you can look bent or cut off. More photos of an emptier room look better.
 - What no photo shows is filled with similar colours; the share seen in photos is shown on every home.
-- The depth model (about 50 MB) is downloaded once from Hugging Face. If it cannot run, the room is built without separate furniture and the owner is told so.
+- The depth model (105 MB for photos, about 50 MB for a 360° photo) is downloaded once from Hugging Face and kept by the browser. If it cannot run, the owner marks the corners by hand, the room is built without separate furniture and the owner is told so. The scan needs about 1 GB of memory; a phone that runs out of it marks by hand on the next try.
 
 ## Credits
 

@@ -1,9 +1,9 @@
 // Depth from a neural network is only relative. The room is measured, so we can pin that relative
 // depth to metres: walls, floor and ceiling have a known distance along every ray, and whatever
 // is clearly in front of them is furniture.
-import { perspectiveView } from './views.js';
+import { perspectiveView, basis } from './views.js';
 import { rayToBox } from './room.js';
-import { rng, dot } from './solve.js';
+import { rng, dot, solveLinear } from './solve.js';
 
 const DEG = Math.PI / 180;
 const TILE = 518; // native input size of Depth Anything V2
@@ -140,6 +140,84 @@ export function ratioMap(view, tiles, dims) {
   const mask = furnitureMask({ w, h, data }, surfaceOf, pano);
   for (let i = 0; i < data.length; i++) data[i] = mask[i] ? Math.min(data[i], 0.995) : 1;
   return { w, h, data, mask, inliers: fits.length ? fits.reduce((s, t) => s + t.fit.inliers, 0) / fits.length : 0 };
+}
+
+/**
+ * The same for a photo, from a network that saw all photos of the room together. It guesses the lens, and a wrong
+ * guess bends its space, but flat things stay flat: over the photo, 1/depth of a flat surface is a linear function.
+ * So every wall, the floor and the ceiling get their own flat surface in the network's space, and everything
+ * is measured against the one behind it. Things that hang on a wall or under the ceiling, or stand close
+ * to it, are painted on it: that looks right from everywhere. What stands free in the room becomes geometry.
+ */
+export function photoRatio(view, { w, h, depth }, dims) {
+  const n = w * h, bare = new Float32Array(n), dist = new Float32Array(n), slant = new Float32Array(n), surfaceOf = new Uint8Array(n), data = new Float32Array(n), ax = basis(view.yaw, view.pitch, view.roll).f;
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
+    const ray = view.ray((x + 0.5) / w, (y + 0.5) / h), t = rayToBox(view.pos, ray, dims), k = hitSurface(view.pos, ray, t, dims);
+    bare[i] = 1 / (t * dot(ray, ax)); dist[i] = t; surfaceOf[i] = k; slant[i] = Math.abs(ray[k < 2 ? 1 : k === 2 || k === 4 ? 2 : 0]);
+  }
+  // Robust straight fit of 1/depth. In front of a wall is furniture and counts little; behind it is impossible and counts more.
+  const fit = (at, row, size, hold, sigmas, first) => {
+    const weight = new Float64Array(at.length).fill(1); let f = first ?? null;
+    for (const sigma of sigmas) {
+      if (f) for (const [m, i] of at.entries()) { const e = 1 / depth[i] / Math.max(1e-9, dot(f, row(i))) - 1; weight[m] = 1 / (1 + (e / (e > 0 ? sigma : sigma * 1.8)) ** 2) ** 2; }
+      const M = Array.from({ length: size }, () => new Array(size).fill(0)), b = new Array(size).fill(0);
+      const add = (r, d, k) => { for (let c = 0; c < size; c++) { b[c] += r[c] * d * k; for (let e = 0; e < size; e++) M[c][e] += r[c] * r[e] * k; } };
+      for (const [m, i] of at.entries()) { const d = 1 / depth[i], r = row(i); add(r, d, weight[m] / (d * d)); if (first && m % 5 === 0) { const g = dot(first, r); add(r, g, hold / (g * g)); } }
+      const g = solveLinear(M, b); if (!g) break; f = g;
+    }
+    return { f, share: weight.reduce((s, x) => s + x, 0) / (weight.length || 1) };
+  };
+  const px = (i) => (i % w) / w - 0.5, py = (i) => ((i / w) | 0) / h - 0.5, some = (is, step) => { const l = []; for (let i = 0; i < n; i += step) if (depth[i] > 0 && is(i)) l.push(i); return l; };
+  const whole = fit(some(() => true, 7), (i) => [bare[i], px(i), py(i), 1], 4, 0, [1, 0.2, 0.12, 0.08, 0.05, 0.035, 0.03, 0.03]); if (!whole.f || !(whole.f[0] > 0)) return null;
+  const model = (i) => Math.max(1e-9, whole.f[0] * bare[i] + whole.f[1] * px(i) + whole.f[2] * py(i) + whole.f[3]), shift = new Float32Array(n).fill(1);
+  for (let k = 0; k < 6; k++) {
+    const at = some((i) => surfaceOf[i] === k, 5); if (at.length < n / 5 / 150) continue;
+    // Where the whole-photo fit puts this surface, as a flat function; then pulled onto what is really there.
+    const row = (i) => [px(i), py(i), 1], M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], b = [0, 0, 0]; for (const i of at) { const r = row(i), d = model(i); for (let c = 0; c < 3; c++) { b[c] += r[c] * d; for (let e = 0; e < 3; e++) M[c][e] += r[c] * r[e]; } }
+    const first = solveLinear(M, b), f = first && fit(at, row, 3, 0.06, [0.12, 0.08, 0.05, 0.03, 0.025, 0.025], first).f; if (!f) continue;
+    for (let i = 0; i < n; i++) if (surfaceOf[i] === k) shift[i] = Math.min(1.3, Math.max(0.77, dot(f, row(i)) / model(i)));
+  }
+  // Things that stand before two surfaces at once must not break where those meet: for them the shift changes gradually.
+  const soft = blur(blur(shift, w, h, Math.round(w / 40)), w, h, Math.round(w / 40)), off = new Float32Array(n);
+  for (let i = 0; i < n; i++) data[i] = depth[i] > 0 ? Math.min(1.35, Math.max(0.05, model(i) * depth[i])) : 1;
+  sharpen({ w, h, data }, false);
+  for (let i = 0; i < n; i++) { off[i] = (1 - data[i] * shift[i]) * dist[i] * slant[i]; data[i] *= soft[i]; }
+  const mask = standing({ w, h, data }, off, surfaceOf);
+  for (let i = 0; i < n; i++) data[i] = mask[i] ? Math.min(data[i], 0.995) : 1;
+  return { w, h, data, mask, inliers: whole.share };
+}
+
+/**
+ * Two looks at one photo: `sharp` was seen alone in high resolution (crisp outlines, but a desk that fills the
+ * foreground may pass for the floor), `coarse` together with the other photos in low resolution (right shape,
+ * soft outlines). Takes the shape from the second and the outlines from the first.
+ */
+export function mergeDepth(sharp, coarse) {
+  const { w, h } = sharp, low = { w: coarse.w, h: coarse.h, data: coarse.depth }, k = new Float32Array(w * h), R = Math.round(w / 45);
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) k[i] = Math.log(Math.max(1e-6, sample(low, (x + 0.5) / w, (y + 0.5) / h)) / Math.max(1e-6, sharp.depth[i]));
+  const soft = blur(blur(k, w, h, R), w, h, R), depth = new Float32Array(w * h);
+  for (let i = 0; i < depth.length; i++) depth[i] = sharp.depth[i] * Math.exp(soft[i]);
+  return { w, h, depth };
+}
+
+export function blur(src, w, h, R) {
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h), n = 2 * R + 1;
+  for (let y = 0; y < h; y++) { let s = 0; for (let x = -R; x <= R; x++) s += src[y * w + Math.min(w - 1, Math.max(0, x))]; for (let x = 0; x < w; x++) { tmp[y * w + x] = s / n; s += src[y * w + Math.min(w - 1, x + R + 1)] - src[y * w + Math.max(0, x - R)]; } }
+  for (let x = 0; x < w; x++) { let s = 0; for (let y = -R; y <= R; y++) s += tmp[Math.min(h - 1, Math.max(0, y)) * w + x]; for (let y = 0; y < h; y++) { out[y * w + x] = s / n; s += tmp[Math.min(h - 1, y + R + 1) * w + x] - tmp[Math.max(0, y - R) * w + x]; } }
+  return out;
+}
+
+// Metres in front of the surface behind: [surely furniture, still part of it when connected to it].
+const STANDS = [[0.16, 0.05], [0.7, 0.4], [0.42, 0.2], [0.42, 0.2], [0.42, 0.2], [0.42, 0.2]];
+function standing({ w, h, data }, off, surfaceOf) {
+  const mask = new Uint8Array(w * h); let front = [];
+  for (let i = 0; i < off.length; i++) if (off[i] > STANDS[surfaceOf[i]][0]) { mask[i] = 1; front.push(i); }
+  while (front.length) {
+    const next = []; for (const i of front) { const x = i % w; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w < w * h ? i + w : -1]) if (j >= 0 && !mask[j] && off[j] > STANDS[surfaceOf[j]][1] && Math.abs(data[i] / data[j] - 1) < 0.04) { mask[j] = 1; next.push(j); } }
+    front = next;
+  }
+  dropPhantoms({ w, h, data }, mask, false);
+  return mask;
 }
 
 const FLOOR = 0;

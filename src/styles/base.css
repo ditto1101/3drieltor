@@ -73,7 +73,7 @@ main:focus { outline: none; }
 }
 .check { display: flex; gap: .65rem; align-items: center; cursor: pointer; min-height: 2.6rem; input { appearance: none; width: 1.35rem; height: 1.35rem; margin: 0; flex: none; border: 1.5px solid var(--line-up); border-radius: 6px; display: grid; place-items: center; transition: .2s; &::after { content: ''; width: .42rem; height: .75rem; border: solid #0a1a44; border-width: 0 2.4px 2.4px 0; rotate: 42deg; translate: 0 -1px; scale: 0; transition: scale .2s var(--ease); } &:checked { background: var(--paper); border-color: var(--paper); &::after { scale: 1; } } } }
 .status { display: inline-flex; align-items: center; gap: .45rem; font-size: .9rem; font-weight: 550; &::before { content: ''; width: .55rem; height: .55rem; border-radius: 2px; background: var(--sky); } &[data-s=approved] { color: var(--good); &::before { background: var(--good); } } &[data-s=rejected] { color: var(--bad); &::before { background: var(--bad); } } &[data-s=hidden] { color: var(--mist); &::before { background: none; box-shadow: inset 0 0 0 1.5px var(--mist); } } }
-.sketch rect { fill: rgb(143 176 255 / .1); stroke: var(--sky); stroke-width: 1.3; }
+.sketch polygon { fill: rgb(143 176 255 / .1); stroke: var(--sky); stroke-width: 1.3; }
 
 /* Pages */
 .page { padding: 7.5rem var(--gut) 6rem; max-width: 92rem; margin: auto; min-height: 100svh; &.narrow { max-width: 62rem; } }

@@ -2,7 +2,7 @@
 // depth to metres: walls, floor and ceiling have a known distance along every ray, and whatever
 // is clearly in front of them is furniture.
 import { perspectiveView, basis } from './views.js';
-import { rayToBox } from './room.js';
+import { rayToRoom, lastHit, wallsOf } from './room.js';
 import { rng, dot, solveLinear } from './solve.js';
 
 const DEG = Math.PI / 180;
@@ -69,7 +69,7 @@ export function fitDisparity(disp, view, dims, seed = 7) {
       const u = (x + 0.5) / N, v = (y + 0.5) / N;
       const ray = view.ray(u, v);
       const fw = dot(ray, [Math.sin(view.yaw) * Math.cos(view.pitch), Math.sin(view.pitch), -Math.cos(view.yaw) * Math.cos(view.pitch)]);
-      q.push(1 / (rayToBox(view.pos, ray, dims) * fw));
+      q.push(1 / (rayToRoom(view.pos, ray, dims) * fw));
       d.push(sample(disp, u, v));
     }
   }
@@ -114,15 +114,15 @@ export function fitDisparity(disp, view, dims, seed = 7) {
 export function ratioMap(view, tiles, dims) {
   const pano = view.type === 'panorama';
   const w = pano ? 1024 : 512, h = pano ? 512 : Math.round(512 / view.aspect);
-  const data = new Float32Array(w * h).fill(1);
+  const data = new Float32Array(w * h).fill(1), far = new Float32Array(w * h);
   const surfaceOf = new Uint8Array(w * h), pitch = new Float32Array(w * h);
   const fits = tiles.map((t) => ({ ...t, fit: fitDisparity(t.disparity, t.view, dims) })).filter((t) => t.fit && t.fit.inliers > 0.2);
   const uv = [0, 0, 0];
   for (let y = 0, i = 0; y < h; y++) {
     for (let x = 0; x < w; x++, i++) {
       const ray = view.ray((x + 0.5) / w, (y + 0.5) / h);
-      const box = rayToBox(view.pos, ray, dims);
-      surfaceOf[i] = hitSurface(view.pos, ray, box, dims); pitch[i] = Math.asin(ray[1]);
+      const box = rayToRoom(view.pos, ray, dims);
+      surfaceOf[i] = lastHit(); far[i] = box; pitch[i] = Math.asin(ray[1]);
       let sum = 0, tot = 0;
       for (const t of fits) {
         if (!t.view.project(view.pos[0] + ray[0] * box, view.pos[1] + ray[1] * box, view.pos[2] + ray[2] * box, uv)) continue;
@@ -138,8 +138,8 @@ export function ratioMap(view, tiles, dims) {
   level(data, surfaceOf, pitch);
   sharpen({ w, h, data }, pano);
   const mask = furnitureMask({ w, h, data }, surfaceOf, pano);
-  for (let i = 0; i < data.length; i++) data[i] = mask[i] ? Math.min(data[i], 0.995) : 1;
-  return { w, h, data, mask, inliers: fits.length ? fits.reduce((s, t) => s + t.fit.inliers, 0) / fits.length : 0 };
+  for (let i = 0; i < data.length; i++) { data[i] = mask[i] ? Math.min(data[i], 0.995) : 1; far[i] *= data[i]; }
+  return { w, h, data, far, mask, inliers: fits.length ? fits.reduce((s, t) => s + t.fit.inliers, 0) / fits.length : 0 };
 }
 
 /**
@@ -150,10 +150,10 @@ export function ratioMap(view, tiles, dims) {
  * to it, are painted on it: that looks right from everywhere. What stands free in the room becomes geometry.
  */
 export function photoRatio(view, { w, h, depth }, dims) {
-  const n = w * h, bare = new Float32Array(n), dist = new Float32Array(n), slant = new Float32Array(n), surfaceOf = new Uint8Array(n), data = new Float32Array(n), ax = basis(view.yaw, view.pitch, view.roll).f;
+  const walls = wallsOf(dims), n = w * h, bare = new Float32Array(n), dist = new Float32Array(n), slant = new Float32Array(n), surfaceOf = new Uint8Array(n), data = new Float32Array(n), ax = basis(view.yaw, view.pitch, view.roll).f;
   for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
-    const ray = view.ray((x + 0.5) / w, (y + 0.5) / h), t = rayToBox(view.pos, ray, dims), k = hitSurface(view.pos, ray, t, dims);
-    bare[i] = 1 / (t * dot(ray, ax)); dist[i] = t; surfaceOf[i] = k; slant[i] = Math.abs(ray[k < 2 ? 1 : k === 2 || k === 4 ? 2 : 0]);
+    const ray = view.ray((x + 0.5) / w, (y + 0.5) / h), t = rayToRoom(view.pos, ray, dims), k = lastHit(), e = walls[k - 2];
+    bare[i] = 1 / (t * dot(ray, ax)); dist[i] = t; surfaceOf[i] = k; slant[i] = Math.abs(e ? ray[0] * e.nx + ray[2] * e.nz : ray[1]);
   }
   // Robust straight fit of 1/depth. In front of a wall is furniture and counts little; behind it is impossible and counts more.
   const fit = (at, row, size, hold, sigmas, first) => {
@@ -170,7 +170,7 @@ export function photoRatio(view, { w, h, depth }, dims) {
   const px = (i) => (i % w) / w - 0.5, py = (i) => ((i / w) | 0) / h - 0.5, some = (is, step) => { const l = []; for (let i = 0; i < n; i += step) if (depth[i] > 0 && is(i)) l.push(i); return l; };
   const whole = fit(some(() => true, 7), (i) => [bare[i], px(i), py(i), 1], 4, 0, [1, 0.2, 0.12, 0.08, 0.05, 0.035, 0.03, 0.03]); if (!whole.f || !(whole.f[0] > 0)) return null;
   const model = (i) => Math.max(1e-9, whole.f[0] * bare[i] + whole.f[1] * px(i) + whole.f[2] * py(i) + whole.f[3]), shift = new Float32Array(n).fill(1);
-  for (let k = 0; k < 6; k++) {
+  for (let k = 0; k < walls.length + 2; k++) {
     const at = some((i) => surfaceOf[i] === k, 5); if (at.length < n / 5 / 150) continue;
     // Where the whole-photo fit puts this surface, as a flat function; then pulled onto what is really there.
     const row = (i) => [px(i), py(i), 1], M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], b = [0, 0, 0]; for (const i of at) { const r = row(i), d = model(i); for (let c = 0; c < 3; c++) { b[c] += r[c] * d; for (let e = 0; e < 3; e++) M[c][e] += r[c] * r[e]; } }
@@ -183,8 +183,8 @@ export function photoRatio(view, { w, h, depth }, dims) {
   sharpen({ w, h, data }, false);
   for (let i = 0; i < n; i++) { off[i] = (1 - data[i] * shift[i]) * dist[i] * slant[i]; data[i] *= soft[i]; }
   const mask = standing({ w, h, data }, off, surfaceOf);
-  for (let i = 0; i < n; i++) data[i] = mask[i] ? Math.min(data[i], 0.995) : 1;
-  return { w, h, data, mask, inliers: whole.share };
+  for (let i = 0; i < n; i++) { data[i] = mask[i] ? Math.min(data[i], 0.995) : 1; dist[i] *= data[i]; }
+  return { w, h, data, far: dist, mask, inliers: whole.share };
 }
 
 /**
@@ -208,12 +208,12 @@ export function blur(src, w, h, R) {
 }
 
 // Metres in front of the surface behind: [surely furniture, still part of it when connected to it].
-const STANDS = [[0.16, 0.05], [0.7, 0.4], [0.42, 0.2], [0.42, 0.2], [0.42, 0.2], [0.42, 0.2]];
+const STANDS = (surface) => [[0.16, 0.05], [0.7, 0.4]][surface] ?? [0.42, 0.2];
 function standing({ w, h, data }, off, surfaceOf) {
   const mask = new Uint8Array(w * h); let front = [];
-  for (let i = 0; i < off.length; i++) if (off[i] > STANDS[surfaceOf[i]][0]) { mask[i] = 1; front.push(i); }
+  for (let i = 0; i < off.length; i++) if (off[i] > STANDS(surfaceOf[i])[0]) { mask[i] = 1; front.push(i); }
   while (front.length) {
-    const next = []; for (const i of front) { const x = i % w; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w < w * h ? i + w : -1]) if (j >= 0 && !mask[j] && off[j] > STANDS[surfaceOf[j]][1] && Math.abs(data[i] / data[j] - 1) < 0.04) { mask[j] = 1; next.push(j); } }
+    const next = []; for (const i of front) { const x = i % w; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w < w * h ? i + w : -1]) if (j >= 0 && !mask[j] && off[j] > STANDS(surfaceOf[j])[1] && Math.abs(data[i] / data[j] - 1) < 0.04) { mask[j] = 1; next.push(j); } }
     front = next;
   }
   dropPhantoms({ w, h, data }, mask, false);
@@ -221,10 +221,6 @@ function standing({ w, h, data }, off, surfaceOf) {
 }
 
 const FLOOR = 0;
-function hitSurface(o, d, t, { w, l, h }) {
-  const e = 1e-4, x = o[0] + d[0] * t, y = o[1] + d[1] * t, z = o[2] + d[2] * t;
-  return y < e ? FLOOR : y > h - e ? 1 : z < e ? 2 : x > w - e ? 3 : z > l - e ? 4 : 5;
-}
 
 /**
  * The network bends flat surfaces a little. The bare surface is always the farthest thing in its
@@ -234,7 +230,7 @@ function hitSurface(o, d, t, { w, l, h }) {
 function level(data, surfaceOf, pitch) {
   const RINGS = 30;
   const groups = [{ is: (s) => s === FLOOR, at: (i) => (-pitch[i] / (Math.PI / 2)) * RINGS, n: RINGS, lo: 0.72, hi: 1.2, q: 0.8 }];
-  for (let k = 1; k < 6; k++) groups.push({ is: (s) => s === k, at: () => 0.5, n: 1, lo: 0.88, hi: 1.2, q: 0.72 });
+  for (const k of new Set(surfaceOf)) if (k !== FLOOR) groups.push({ is: (s) => s === k, at: () => 0.5, n: 1, lo: 0.88, hi: 1.2, q: 0.72 });
   for (const g of groups) {
     const clampBin = (b) => Math.min(g.n - 1, Math.max(0, b));
     const bins = Array.from({ length: g.n }, () => []);

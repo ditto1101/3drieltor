@@ -2,7 +2,7 @@
 import { WebGLRenderer, Scene, PerspectiveCamera, OrthographicCamera, Color, Raycaster, Plane, Vector3, Vector2, Mesh, RingGeometry, MeshBasicMaterial, Group, CircleGeometry, LineSegments, BufferGeometry, Float32BufferAttribute, LineBasicMaterial, DoubleSide, SRGBColorSpace, NoToneMapping, MathUtils, WebGLRenderTarget, ShaderMaterial } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'meshoptimizer';
-import { rayToBox } from '../recon/room.js';
+import { rayToRoom, insideRoom, toWalls } from '../recon/room.js';
 import { Ground } from './ground.js';
 import { Layers } from './layers.js';
 
@@ -81,8 +81,7 @@ export class Walk {
 
   // Without a chosen start, look where the room is deepest.
   longestView(x, z) {
-    const { w, l } = this.dims;
-    const d = [z, w - x, l - z, x];
+    const d = Object.values(toWalls(x, z, this.dims));
     return d.indexOf(Math.max(...d)) * (Math.PI / 2);
   }
 
@@ -163,13 +162,13 @@ export class Walk {
     const r = this.canvas.getBoundingClientRect(), ray = (this.ray ??= new Raycaster());
     ray.setFromCamera(new Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2), this.camera);
     const p = ray.ray.intersectPlane((this.floorPlane ??= new Plane(new Vector3(0, 1, 0), 0)), new Vector3());
-    if (!p || !this.dims || p.x < 0 || p.z < 0 || p.x > this.dims.w || p.z > this.dims.l) return null;
+    if (!p || !this.dims || !insideRoom(p.x, p.z, this.dims)) return null;
     return p;
   }
   // A wall was tapped: the place to stand is just in front of it.
   byTheWall() {
     const { origin: o, direction: d } = this.ray.ray, flat = Math.hypot(d.x, d.z); if (flat < 0.3) return null;
-    const far = rayToBox([o.x, this.dims.h / 2, o.z], [d.x / flat, 0, d.z / flat], this.dims), go = Math.max(0, far - 0.6);
+    const far = rayToRoom([o.x, this.dims.h / 2, o.z], [d.x / flat, 0, d.z / flat], this.dims), go = Math.max(0, far - 0.6);
     return { x: o.x + (d.x / flat) * go, z: o.z + (d.z / flat) * go };
   }
   hover(e) {
@@ -205,7 +204,7 @@ export class Walk {
       this.me = { x, z, yaw, pitch: -0.08 }; this.pose(); cam.position.copy(this.camera.position); cam.quaternion.copy(this.camera.quaternion);
       this.layers?.update(cam); this.renderer.setRenderTarget(target); this.renderer.render(this.scene, cam); this.renderer.readRenderTargetPixels(target, 0, 0, ...size, px);
       let detail = 0; for (let i = 0; i < px.length - 4 * size[0] - 4; i += 4) detail += Math.min(40, Math.abs(px[i + 1] - px[i + 5])) + Math.min(40, Math.abs(px[i + 1] - px[i + 1 + 4 * size[0]]));
-      const reach = rayToBox([x, 1, z], [Math.sin(yaw), 0, -Math.cos(yaw)], this.dims), score = detail * Math.sqrt(reach);
+      const reach = rayToRoom([x, 1, z], [Math.sin(yaw), 0, -Math.cos(yaw)], this.dims), score = detail * Math.sqrt(reach);
       if (!best || score > best.score) best = { x, z, yaw, score };
     }
     this.renderer.setRenderTarget(null); target.dispose(); this.me = me; this.blend = blend; this.wake();
@@ -286,7 +285,7 @@ export class Walk {
 
   report() {
     const { me, dims } = this;
-    if (dims) this.onMove?.({ x: me.x, z: me.z, yaw: Math.atan2(Math.sin(me.yaw), Math.cos(me.yaw)), dims, route: this.route, toWall: { a: me.z, b: dims.w - me.x, c: dims.l - me.z, d: me.x } });
+    if (dims) this.onMove?.({ x: me.x, z: me.z, yaw: Math.atan2(Math.sin(me.yaw), Math.cos(me.yaw)), dims, route: this.route, toWall: toWalls(me.x, me.z, dims) });
   }
 
   // The current view as a cover picture, plus its depth for the parallax effect on cards.

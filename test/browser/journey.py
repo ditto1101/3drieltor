@@ -45,23 +45,28 @@ async def main():
         await pg.click('text=Build the first room'); own = o.server or o.heic; await pg.click('text=Try with sample photos') if not own else None
         if own:
             # One by one, the way people do it: every new photo starts the search again, the last one counts.
-            for k in 'abcd': await pg.set_input_files(f'.slot[style*="grid-area:{k}"] input', f'test/fixtures/{k}.heic' if o.heic else f'public/demo/photos/{k}.jpg'); await pg.wait_for_selector(f'.slot[style*="grid-area:{k}"] .pic')
+            disk = lambda k: f'test/fixtures/{k}.heic' if o.heic else f'public/demo/photos/{k}.jpg'
+            for k in 'abcd':
+                if k == 'd': said = await pg.locator('.note:not(.scan)').all_inner_texts(); go_on = pg.locator('.studio footer .btn:last-child'); ok(any('Still missing: D' in x for x in said) and (await go_on.is_disabled() or 'Build' not in await go_on.inner_text()), 'three walls are not enough, and the missing one is named')
+                await pg.set_input_files(f'.slot[style*="grid-area:{k}"] input', disk(k)); await pg.wait_for_selector(f'.slot[style*="grid-area:{k}"] .pic')
             ok(await pg.locator('.slot .pic').count() == 4, 'four photos from disk are in their places'); t = time.time()
             await pg.wait_for_selector('.note.scan:not(.busy)', timeout=200000); said = await pg.inner_text('.note.scan'); print(f'     scan: {said} ({time.time() - t:.0f} s)')
             import json; corners = json.load(open('public/demo/photos/photos.json'))['corners']
             if o.no_model: ok('Mark them yourself' in said, 'without the model the owner is told to mark the corners'); await pg.click('.slot .pic >> nth=0')
             else:
                 ok(said.startswith('The corners were found') and (await pg.locator('.fit').all_inner_texts()).count('Corners found') == 4, 'the corners of all four walls are found without marking')
-                got = [[[float(v) for v in c.split(',')] for c in s.split()] for s in await pg.locator('.slot .pic polygon').evaluate_all('(l) => l.map((e) => e.getAttribute("points"))')]
-                order = [s[s.index('grid-area:') + 10:].strip()[0] for s in await pg.locator('.slot').evaluate_all('(l) => l.map((e) => e.getAttribute("style"))')]
+                got = [[[float(v) for v in c.split(',')] for c in s.split()] for s in await pg.locator('.net .pic polygon').evaluate_all('(l) => l.map((e) => e.getAttribute("points"))')]
+                order = [s[s.index('grid-area:') + 10:].strip()[0] for s in await pg.locator('.net .slot').evaluate_all('(l) => l.map((e) => e.getAttribute("style"))')]
                 sure = dict(a=(1, 2), b=(0, 1, 2, 3), c=(0, 3)) # the others are behind a column or outside the photo
                 off = [max(((g[i][0] - corners[k][i][0]) ** 2 + ((g[i][1] - corners[k][i][1]) * .75) ** 2) ** .5 for i in sure[k]) for k, g in zip(order, got) if k in sure]; ok(max(off) < .06, f'they are where they belong, worst {max(off) * 100:.1f}% of the photo width ({", ".join(f"{k} {v * 100:.1f}" for k, v in zip(order, off))})')
-                await shot('found'); await pg.click('.slot .pic >> nth=0')
+                await shot('found'); await pg.set_input_files('.more .empty input', disk('a')); await pg.wait_for_selector('.strip .pic'); await pg.wait_for_selector('.note.scan:not(.busy)', timeout=200000)
+                ok(await pg.locator('.strip .fit').all_inner_texts() == ['In use'] and (await pg.locator('.net .fit').all_inner_texts()).count('Corners found') == 4, 'a fifth photo finds its place and helps'); await pg.locator('.more').scroll_into_view_if_needed(); await shot('extra'); await pg.click('.strip .x'); await pg.wait_for_selector('.strip .pic', state='detached')
+                await pg.wait_for_selector('.note.scan:not(.busy)', timeout=200000); await pg.click('.slot .pic >> nth=0')
             lens = await pg.inner_text('.lens output'); ok(lens == '14 mm, from the photo', f'the lens is read from the files: {lens}'); await shot('mark-found'); await pg.click('.studio footer .btn.ghost')
             # The owner can still put every corner where it belongs by dragging.
             spec = json.load(open('public/demo/photos/photos.json')); await pg.fill('.size input >> nth=0', str(spec['height'])); await pg.keyboard.press('Tab')
             still = True; read = lambda s: [[float(v) for v in c.split(',')] for c in s.split()]
-            at = dict(zip([s[s.index('grid-area:') + 10:].strip()[0] for s in await pg.locator('.slot').evaluate_all('(l) => l.map((e) => e.getAttribute("style"))')], [read(s) for s in await pg.locator('.slot .pic polygon').evaluate_all('(l) => l.map((e) => e.getAttribute("points"))')]))
+            at = dict(zip([s[s.index('grid-area:') + 10:].strip()[0] for s in await pg.locator('.net .slot').evaluate_all('(l) => l.map((e) => e.getAttribute("style"))')], [read(s) for s in await pg.locator('.net .pic polygon').evaluate_all('(l) => l.map((e) => e.getAttribute("points"))')]))
             for k in 'abcd':
                 await pg.click(f'.slot[style*="grid-area:{k}"] .pic') if await pg.locator('.setup').count() else None; await pg.wait_for_selector(f'h2:has-text("wall {k.upper()}")'); await pg.wait_for_timeout(250)
                 box = await pg.locator('.marker').bounding_box(); mid = lambda b: (b['x'] + b['width'] / 2, b['y'] + b['height'] / 2); p, q = [mid(await pg.locator('.knob').nth(i).bounding_box()) for i in (0, 2)]; u, v = at[k][0], at[k][2]; sx, sy = (q[0] - p[0]) / (v[0] - u[0]), (q[1] - p[1]) / (v[1] - u[1])
@@ -72,7 +77,12 @@ async def main():
                 await pg.wait_for_timeout(120); now = await pg.locator('.marker').bounding_box(); still = still and abs(now['y'] - box['y']) + abs(now['x'] - box['x']) < 1; await shot(f'mark-{k}'); await pg.click('.studio footer .btn:last-child')
         if own: ok(still, 'the photo stays in place while its corners are dragged')
         await pg.wait_for_selector('.setup .fit'); fits = await pg.locator('.fit').all_inner_texts(); ok(fits.count('Fits') == 4, f'all four walls fit: {fits}')
-        await shot('studio'); t = time.time(); await pg.click('text=Build the room'); await pg.wait_for_selector('.studio .result, .studio .note.bad', timeout=200000)
+        # A room with a step: the plan can be changed by hand, refused shapes stay refused, and the plain rectangle comes back.
+        await shot('studio'); await pg.click('text=Shape of the room'); await pg.wait_for_selector('.shaper .corner'); area = lambda: pg.evaluate("parseFloat(document.querySelector('.size-line').textContent.split(',').pop())"); corners_ = pg.locator('.shaper .corner'); await pg.click('text=Plain rectangle'); full = await area(); ok(await corners_.count() == 4, f'a plain room has four corners: {full} m²')
+        cb = await corners_.nth(1).bounding_box(); await pg.mouse.click(cb['x'] + cb['width'] / 2, cb['y'] + cb['height'] / 2); await pg.click('text=Step in this corner'); less = await area(); ok(await corners_.count() == 6 and less < full, f'a step takes a piece away: {less} m²'); await shot('shape')
+        lines = await pg.locator('.shape .shots path, .shape figure path, .shape .pic path').count(); ok(lines >= 1, 'the lines over the photos show the new shape'); await pg.click('.studio footer >> text=Done'); await pg.wait_for_selector('.setup'); ok(f'{less}' in await pg.inner_text('.mid .num, .pano-slot'), 'the new shape is kept')
+        await pg.click('text=Shape of the room'); await pg.wait_for_selector('.shaper .corner'); await pg.click('text=Plain rectangle'); await pg.click('.studio footer >> text=Done'); await pg.wait_for_selector('.setup')
+        t = time.time(); await pg.click('text=Build the room'); await pg.wait_for_selector('.studio .result, .studio .note.bad', timeout=200000)
         ok(await pg.locator('.studio .result').count() == 1, f'the room is built ({time.time() - t:.0f} s)')
         ok((await pg.locator('.result .note').count() == 1) == o.no_model, 'the studio is honest about missing furniture' if o.no_model else 'furniture was found by the depth model')
         await pg.wait_for_selector('.shot img'); await shot('result'); await pg.click('text=Keep this room'); ok(await pg.locator('.field.bad [name=room]').count() == 1, 'a room needs a name')

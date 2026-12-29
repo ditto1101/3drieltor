@@ -1,9 +1,14 @@
 // What a photo file says about its lens: the 35 mm equivalent of the focal length. Works for JPEG and HEIC.
 import { isHeic, infoOf } from './heic.js';
 
-// 35 mm equivalents are defined on the diagonal of the frame.
-export const focalFrom = (mm, aspect) => (mm / 43.27) * Math.sqrt(1 + 1 / aspect ** 2);
-export const lensMm = (focal, aspect) => (focal * 43.27) / Math.sqrt(1 + 1 / aspect ** 2);
+// 35 mm equivalents are defined on the diagonal of the frame: of the sensor, not of the picture. A phone cuts wide (16:9) and square
+// pictures out of its 4:3 sensor and still writes the number of the whole sensor. Returns diagonal / picture width.
+function diagonal(aspect) {
+  const long = Math.max(aspect, 1 / aspect), onLong = long > 1.6 ? 1.25 : long < 1.2 ? 5 / 3 / long : Math.sqrt(1 + 1 / long ** 2);
+  return aspect >= 1 ? onLong : onLong * long;
+}
+export const focalFrom = (mm, aspect) => (mm / 43.27) * diagonal(aspect);
+export const lensMm = (focal, aspect) => (focal * 43.27) / diagonal(aspect);
 
 // Millimetres, or null when the file does not say.
 export async function lensOf(file) {

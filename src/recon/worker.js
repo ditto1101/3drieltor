@@ -28,11 +28,13 @@ async function loadScanner(report) {
 const shrunk = (im) => { const c = new OffscreenCanvas(im.w, im.h); c.getContext('2d').putImageData(new ImageData(im.data, im.w, im.h), 0, 0); return c; };
 
 // Photos often come one by one. The model is fetched once, one scan runs at a time, and a scan stops as soon as newer photos wait.
+const memos = new Map(); // what the network said about each photo alone
 const STALE = new Error('newer photos are waiting');
 async function scan({ photos, id, careful }) {
   const step = (name, part = 0, size) => { postMessage({ step: name, part, size, id: latest }); if (name !== 'model' && id !== latest) throw STALE; };
   if (id !== latest) throw STALE;
-  step('model'); const net = await (scanner ??= loadScanner((part, size) => step('model', part, size))), work = photos.map((p) => ({ image: pixels(p.bitmap), focal: p.focal }));
+  step('model'); const net = await (scanner ??= loadScanner((part, size) => step('model', part, size))), work = photos.map((p) => ({ image: pixels(p.bitmap), focal: p.focal, memo: memos.get(p.key) ?? memos.set(p.key, {}).get(p.key) }));
+  for (const k of memos.keys()) if (!photos.some((p) => p.key === k)) memos.delete(k);
   // A graphics chip with little memory gets smaller pictures, and so does a phone from the start.
   const sizes = net.device === 'webgpu' ? [{ together: 4800, alone: 2304 }, { together: 2900, alone: 1600 }, { together: 1500, alone: 900 }].slice(careful ? 1 : 0) : [careful ? { together: 1900, alone: 1000 } : { together: 2900, alone: 1300 }];
   for (const [i, size] of sizes.entries()) try { const r = await scanRoom(work, net.run, { ...size, onStep: step }); r.device = net.device; return r; } catch (e) { if (e === STALE || i === sizes.length - 1) throw e; console.warn(e); }

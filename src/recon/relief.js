@@ -1,5 +1,5 @@
 // Turns furniture (everything in front of the bare room) into real geometry you can walk around.
-import { rayToBox } from './room.js';
+import { insideRoom } from './room.js';
 import { sample } from './depth.js';
 
 export function buildRelief(shot, dims, others = []) {
@@ -8,15 +8,12 @@ export function buildRelief(shot, dims, others = []) {
   const gw = pano ? 840 : shot.seen ? 600 : 420, gh = pano ? 420 : Math.round(gw / view.aspect);
   const n = gw * gh;
   const r = new Float32Array(n), P = new Float32Array(n * 3), keep = new Uint8Array(n);
-  const uv = [0, 0, 0];
+  const uv = [0, 0, 0], far = { w: ratio.w, h: ratio.h, data: ratio.far };
   for (let y = 0, i = 0; y < gh; y++) {
     for (let x = 0; x < gw; x++, i++) {
       const u = (x + 0.5) / gw, v = (y + 0.5) / gh;
-      const k = sample(ratio, u, v, pano);
-      const ray = view.ray(u, v);
-      const box = rayToBox(view.pos, ray, dims);
-      r[i] = k;
-      for (let a = 0; a < 3; a++) P[i * 3 + a] = view.pos[a] + ray[a] * box * k;
+      const ray = view.ray(u, v), t = sample(far, u, v, pano); r[i] = t;
+      for (let a = 0; a < 3; a++) P[i * 3 + a] = view.pos[a] + ray[a] * t;
       if (ratio.mask[Math.min(ratio.h - 1, (v * ratio.h) | 0) * ratio.w + Math.min(ratio.w - 1, (u * ratio.w) | 0)] && !betterSeen(P[i * 3], P[i * 3 + 1], P[i * 3 + 2])) keep[i] = 1;
     }
   }
@@ -151,28 +148,28 @@ export function occupancy(meshes, dims, shots = [], cell = 0.1) {
   }
   const through = (x, y, z) => shots.some(({ view: v, ratio: r }) => {
     if (v.type !== 'photo' || !r || !v.project(x, y, z, uv)) return false;
-    const d = [x - v.pos[0], y - v.pos[1], z - v.pos[2]], far = Math.hypot(...d), ray = d.map((k) => k / far);
-    return rayToBox(v.pos, ray, dims) * sample(r, uv[0], uv[1]) > far + 0.3;
+    return sample({ w: r.w, h: r.h, data: r.far }, uv[0], uv[1]) > Math.hypot(x - v.pos[0], y - v.pos[1], z - v.pos[2]) + 0.3;
   });
   const cells = Array.from({ length: nx * nz }, (_, i) => {
     const x = ((i % nx) + 0.5) * cell, z = (Math.floor(i / nx) + 0.5) * cell;
+    if (!insideRoom(x, z, dims)) return 1;
     if (shots.length > 1 && shots.some(({ view: v }) => Math.hypot(v.pos[0] - x, v.pos[2] - z) < 0.6)) return 0;
     let n = 0; for (let b = 0; b < tall; b++) { const k = hits[i * tall + b]; if (k && !(shots.length > 1 && through(x, (BANDS[b] + BANDS[b + 1]) / 2, z))) n += k; }
     return n >= 3 ? 1 : 0;
   });
-  if (shots.length > 1) connect(cells, nx, nz, cell, shots.map(({ view: v }) => v.pos));
+  if (shots.length > 1) connect(cells, nx, nz, cell, shots.map(({ view: v }) => v.pos), (i) => insideRoom(((i % nx) + 0.5) * cell, (Math.floor(i / nx) + 0.5) * cell, dims));
   return { cell, nx, nz, cells };
 }
 
 // The photographer walked from one spot to the next, so there is a way. Where furniture seems to close it, the
 // cheapest passage is opened: along free floor as far as possible, through as little furniture as possible.
-function connect(cells, nx, nz, cell, spots) {
+function connect(cells, nx, nz, cell, spots, inside) {
   const at = ([x, , z]) => Math.min(nz - 3, Math.max(2, Math.floor(z / cell))) * nx + Math.min(nx - 3, Math.max(2, Math.floor(x / cell)));
   const tight = cells.map((_, i) => { let n = 0; const x = i % nx, z = (i / nx) | 0; for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) if (a * a + b * b < 7) n += x + a < 1 || z + b < 1 || x + a >= nx - 1 || z + b >= nz - 1 ? 3 : cells[(z + b) * nx + x + a]; return n; });
   const cost = new Float32Array(cells.length).fill(Infinity), back = new Int32Array(cells.length).fill(-1), open = new Set([at(spots[0])]); cost[at(spots[0])] = 0;
   while (open.size) {
     let i = -1; for (const j of open) if (i < 0 || cost[j] < cost[i]) i = j; open.delete(i);
-    const x = i % nx; for (const j of [x ? i - 1 : -1, x < nx - 1 ? i + 1 : -1, i - nx, i + nx]) { if (j < 0 || j >= cells.length) continue; const c = cost[i] + 1 + tight[j] * 2; if (c < cost[j] - 1e-6) { cost[j] = c; back[j] = i; open.add(j); } }
+    const x = i % nx; for (const j of [x ? i - 1 : -1, x < nx - 1 ? i + 1 : -1, i - nx, i + nx]) { if (j < 0 || j >= cells.length || !inside(j)) continue; const c = cost[i] + 1 + tight[j] * 2; if (c < cost[j] - 1e-6) { cost[j] = c; back[j] = i; open.add(j); } }
   }
-  for (const s of spots) for (let i = at(s); i >= 0; i = back[i]) { const x = i % nx, z = (i / nx) | 0; for (let b = -3; b <= 3; b++) for (let a = -3; a <= 3; a++) if (a * a + b * b < 10 && x + a >= 0 && z + b >= 0 && x + a < nx && z + b < nz) cells[(z + b) * nx + x + a] = 0; }
+  for (const s of spots) for (let i = at(s); i >= 0; i = back[i]) { const x = i % nx, z = (i / nx) | 0; for (let b = -3; b <= 3; b++) for (let a = -3; a <= 3; a++) if (a * a + b * b < 10 && x + a >= 0 && z + b >= 0 && x + a < nx && z + b < nz && inside((z + b) * nx + x + a)) cells[(z + b) * nx + x + a] = 0; }
 }

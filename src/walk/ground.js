@@ -1,4 +1,6 @@
 // Where you can stand and how to get there. Works on the furniture grid stored in the room file.
+import { insideRoom, toNearestWall } from '../recon/room.js';
+
 const BODY = 0.2; // metres kept free around you
 
 export class Ground {
@@ -13,11 +15,11 @@ export class Ground {
     const r = Math.ceil(BODY / this.cell);
     for (let z = 0; z < this.nz; z++) for (let x = 0; x < this.nx; x++) {
       const cx = (x + 0.5) * this.cell, cz = (z + 0.5) * this.cell;
-      let bad = cx < BODY || cz < BODY || cx > dims.w - BODY || cz > dims.l - BODY;
+      let bad = !insideRoom(cx, cz, dims) || toNearestWall(cx, cz, dims) < BODY;
       for (let dz = -r; dz <= r && !bad; dz++) for (let dx = -r; dx <= r && !bad; dx++) {
         if (Math.hypot(dx, dz) * this.cell > BODY) continue;
         const X = x + dx, Z = z + dz;
-        if (X >= 0 && Z >= 0 && X < this.nx && Z < this.nz && this.furniture[Z * this.nx + X]) bad = true;
+        if (X >= 0 && Z >= 0 && X < this.nx && Z < this.nz && this.furniture[Z * this.nx + X] && insideRoom((X + 0.5) * this.cell, (Z + 0.5) * this.cell, dims)) bad = true;
       }
       this.blocked[z * this.nx + x] = bad ? 1 : 0;
     }
@@ -36,7 +38,7 @@ export class Ground {
       id++;
     }
     // A room so full that nothing is left free: ignore the furniture instead of trapping the visitor.
-    if (bestSize < 12) { this.blocked.fill(0); this.furniture.fill(0); return; }
+    if (bestSize < 12) { this.furniture.fill(0); this.blocked = this.blocked.map((_, i) => (insideRoom(...this.centre(i), this.dims) ? 0 : 1)); return; }
     for (let i = 0; i < area.length; i++) if (area[i] !== best) this.blocked[i] = 1;
   }
 
@@ -53,8 +55,8 @@ export class Ground {
   centre(i) { return [((i % this.nx) + 0.5) * this.cell, (((i / this.nx) | 0) + 0.5) * this.cell]; }
 
   free(x, z) {
-    if (x < BODY || z < BODY || x > this.dims.w - BODY || z > this.dims.l - BODY) return false;
-    return !this.blocked[this.index(x, z)];
+    if (this.blocked[this.index(x, z)]) return false;
+    return insideRoom(x, z, this.dims) && toNearestWall(x, z, this.dims) >= BODY;
   }
 
   nearestFree(x, z) {

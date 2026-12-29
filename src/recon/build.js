@@ -2,7 +2,8 @@
 import { depthTiles, ratioMap, photoRatio } from './depth.js';
 import { bakeSurfaces } from './bake.js';
 import { buildRelief, trimTexture, occupancy } from './relief.js';
-import { writeGlb, surfaceMesh, SURFACES } from './glb.js';
+import { writeGlb, surfaceMesh } from './glb.js';
+import { surfacesOf } from './room.js';
 import { simplify, ready } from './compact.js';
 
 /**
@@ -11,6 +12,7 @@ import { simplify, ready } from './compact.js';
  */
 export async function buildRoom({ shots, dims, estimateDepth, encodeJpeg, onStep = () => {} }) {
   await ready;
+  const names = surfacesOf(dims);
   const work = shots.map((s) => ({ ...s, ratio: s.seen ? photoRatio(s.view, s.seen, dims) : null }));
   if (estimateDepth) {
     const all = work.map((s) => depthTiles(s.view, s.image));
@@ -28,13 +30,14 @@ export async function buildRoom({ shots, dims, estimateDepth, encodeJpeg, onStep
   }
   onStep('surfaces', 0);
   await tick();
-  const { surfaces, coverage } = bakeSurfaces(work, dims);
+  // Photos that carry their own full camera are layered by the viewer (walk/layers.js); others are cut to fit each other here.
+  const layered = work.length > 1 && work.every((s) => s.view.type === 'photo' && s.ratio);
+  const { surfaces, coverage } = bakeSurfaces(work, dims, layered);
   onStep('furniture', 0);
   await tick();
   const meshes = [];
-  for (const name of SURFACES) meshes.push({ name, ...surfaceMesh(name, dims), jpeg: await encodeJpeg(surfaces[name].image, 0.82) });
-  // Photos that carry their own full camera are layered by the viewer (walk/layers.js); others are cut to fit each other here.
-  const reliefs = [], layered = work.length > 1 && work.every((s) => s.view.type === 'photo' && s.ratio);
+  for (const name of names) meshes.push({ name, ...surfaceMesh(name, dims), jpeg: await encodeJpeg(surfaces[name].image, 0.82) });
+  const reliefs = [];
   for (const [i, s] of work.entries()) {
     if (!s.ratio) continue;
     const m = buildRelief(s, dims, layered ? [] : work);
@@ -49,7 +52,7 @@ export async function buildRoom({ shots, dims, estimateDepth, encodeJpeg, onStep
   const extras = {
     dims, coverage: +coverage.toFixed(3), grid, layered,
     shots: work.map(({ view: v }) => (v.type === 'photo' ? { type: v.type, pos: v.pos, yaw: v.yaw, pitch: v.pitch, roll: v.roll, focal: v.focal, aspect: v.aspect } : { type: v.type, pos: v.pos, yaw: v.yaw })),
-    surfaces: Object.fromEntries(SURFACES.map((n) => [n, +surfaces[n].coverage.toFixed(3)])),
+    surfaces: Object.fromEntries(names.map((n) => [n, +surfaces[n].coverage.toFixed(3)])),
   };
   return { glb: writeGlb({ meshes: [...meshes, ...reliefs], extras, dims }), extras, ratios: work.map((s) => s.ratio), surfaces, triangles: reliefs.map((r) => [(r.full ?? r).indices.length / 3, r.indices.length / 3]), textureBytes: [...meshes, ...reliefs].map((m) => m.jpeg.length) };
 }

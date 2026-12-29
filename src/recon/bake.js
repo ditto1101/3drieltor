@@ -1,5 +1,5 @@
-// Projects the photos onto the six inner surfaces of the room.
-import { SURFACES, surface, pointOn } from './room.js';
+// Projects the photos onto the inner surfaces of the room.
+import { surfacesOf, surface, pointOn, rayToRoom, insideRoom, outlineOf } from './room.js';
 import { sample, sampleColor } from './depth.js';
 
 export function textureSize(f, maxPpm = 380, maxSide = 2048) {
@@ -24,53 +24,86 @@ function grownMask({ w, h, mask }, wrap, grow = 4) {
   return now;
 }
 
-export function bakeSurfaces(shots, dims) {
+// In a room with steps and columns a wall can hide another wall from the camera. Is this point in sight?
+const inSight = (view, p, dims) => {
+  if (!dims.outline) return true;
+  const d = [p[0] - view.pos[0], p[1] - view.pos[1], p[2] - view.pos[2]], n = Math.hypot(...d) || 1e-6;
+  return rayToRoom(view.pos, d.map((v) => v / n), dims) > n * 0.99 - 0.02;
+};
+// Asked for every 8th texel only, soft in between.
+function sightMap(view, f, w, h, dims) {
+  const S = 8, gw = Math.ceil(w / S) + 1, gh = Math.ceil(h / S) + 1, g = new Float32Array(gw * gh); let all = true;
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) { const v = inSight(view, pointOn(f, Math.min(0.999, Math.max(0.001, (x * S) / w)), Math.min(0.999, Math.max(0.001, (y * S) / h))), dims) ? 1 : 0; g[y * gw + x] = v; all &&= !!v; }
+  if (all) return null;
+  return (x, y) => { const a = x / S, b = y / S, i = a | 0, j = b | 0, p = a - i, q = b - j, k = j * gw + i; const v = (g[k] * (1 - p) + g[k + 1] * p) * (1 - q) + (g[k + gw] * (1 - p) + g[k + gw + 1] * p) * q; return v > 0.98 ? 1 : v * v * v * 0.5; };
+}
+// Which part of each row of the floor picture lies inside the room: [from, to] pairs in texels.
+function rows(f, w, h, dims) {
+  const p = outlineOf(dims);
+  return Array.from({ length: h }, (_, y) => {
+    const z = f.o[2] + (f.t[2] * (y + 0.5)) / h, xs = [];
+    for (let i = 0; i < p.length; i++) { const [ax, az] = p[i], [bx, bz] = p[(i + 1) % p.length]; if (az > z !== bz > z) xs.push(((ax + ((z - az) / (bz - az)) * (bx - ax)) / dims.w) * w); }
+    return xs.sort((a, b) => a - b);
+  });
+}
+
+/** `rough`: the viewer paints the walls with the photos themselves, and this is only what shows through where no photo looks. */
+export function bakeSurfaces(shots, dims, rough = false) {
+  const SURFACES = surfacesOf(dims);
   const views = shots.map((s) => ({
     ...s, wrap: s.view.type === 'panorama', res: s.view.pixelsPerRadian(s.image.w),
-    mask: s.ratio && { w: s.ratio.w, h: s.ratio.h, data: grownMask(s.ratio, s.view.type === 'panorama') },
+    mask: s.ratio && { w: s.ratio.w, h: s.ratio.h, data: grownMask(s.ratio, s.view.type === 'panorama', rough ? Math.round(s.ratio.w / 55) : 4) }, // a filling may keep a wide berth of furniture and its shadow
+    tight: rough && s.ratio ? { w: s.ratio.w, h: s.ratio.h, data: grownMask(s.ratio, false) } : null,
   }));
   const gains = matchExposure(views, dims);
   views.forEach((s, i) => { if (gains[i].some((g) => Math.abs(g - 1) > 0.01)) s.image = shots[i].image = developed(s.image, gains[i]); });
   const result = {};
   for (const name of SURFACES) {
     const f = surface(name, dims);
-    const { w, h } = textureSize(f);
-    const color = new Float32Array(w * h * 3), weight = new Float32Array(w * h), clear = new Float32Array(w * h);
-    const uv = [0, 0, 0], c = [0, 0, 0];
+    const { w, h } = rough ? textureSize(f, 150, 1024) : textureSize(f);
+    const color = new Float32Array(w * h * 3), weight = new Float32Array(w * h), clear = new Float32Array(w * h), shown = new Uint8Array(w * h);
+    const uv = [0, 0, 0], c = [0, 0, 0], flat = name === 'floor' || name === 'ceiling', spans = flat && dims.outline ? rows(f, w, h, dims) : null;
     views.forEach((s) => {
-      const near = Math.abs(f.n[0] * (s.view.pos[0] - f.o[0]) + f.n[1] * (s.view.pos[1] - f.o[1]) + f.n[2] * (s.view.pos[2] - f.o[2]));
+      const near = f.n[0] * (s.view.pos[0] - f.o[0]) + f.n[1] * (s.view.pos[1] - f.o[1]) + f.n[2] * (s.view.pos[2] - f.o[2]); if (near <= 0) return; // it faces away, like the far side of a column
+      const sight = dims.outline ? sightMap(s.view, f, w, h, dims) : null;
       for (let y = 0, i = 0; y < h; y++) {
         const t = (y + 0.5) / h;
         for (let x = 0; x < w; x++, i++) {
           const a = (x + 0.5) / w;
           const px = f.o[0] + f.s[0] * a + f.t[0] * t, py = f.o[1] + f.s[1] * a + f.t[1] * t, pz = f.o[2] + f.s[2] * a + f.t[2] * t;
           if (!s.view.project(px, py, pz, uv)) continue;
+          const plain = sight ? sight(x, y) : 1; if (plain <= 0.001) continue; // another wall is in the way
           const open = s.mask ? 1 - sample(s.mask, uv[0], uv[1], s.wrap) : 1;
+          if (open > 0.01 || (s.tight && sample(s.tight, uv[0], uv[1]) < 0.99)) shown[i] = 1;
           if (open <= 0.01) continue;
           const dx = px - s.view.pos[0], dy = py - s.view.pos[1], dz = pz - s.view.pos[2];
           const d2 = dx * dx + dy * dy + dz * dz + 1e-6;
           // Pixels per metre this photo really has here; the sharpest photo should win.
           const density = (s.res * near) / d2;
           const edge = s.wrap ? 1 : Math.min(1, Math.min(uv[0], 1 - uv[0], uv[1], 1 - uv[1]) * 12);
-          const k = (density * density * density * density * edge * edge + 1e-9) * open * open;
+          const k = (density * density * density * density * edge * edge + 1e-9) * open * open * plain;
           sampleColor(s.image, uv[0], uv[1], s.wrap, c);
           color[i * 3] += c[0] * k; color[i * 3 + 1] += c[1] * k; color[i * 3 + 2] += c[2] * k;
           weight[i] += k; clear[i] = Math.max(clear[i], open);
         }
       }
     });
-    let seen = 0;
+    let seen = 0, all = 0;
+    const counts = spans && ((i) => { const s = spans[(i / w) | 0], x = (i % w) + 0.5; let n = 0; while (n < s.length && s[n] <= x) n++; return n & 1; });
     for (let i = 0; i < weight.length; i++) {
+      const inside = !counts || counts(i); if (inside) { all++; seen += shown[i]; }
       if (!weight[i]) continue;
-      seen++;
       color[i * 3] /= weight[i]; color[i * 3 + 1] /= weight[i]; color[i * 3 + 2] /= weight[i];
       weight[i] = clear[i]; // soft edge towards the parts that have to be filled in
     }
-    result[name] = { image: fillHoles(color, weight, w, h, name.length === 1 ? 2 : 0), coverage: seen / weight.length, area: f.sw * f.sh };
+    result[name] = { image: fillHoles(color, weight, w, h, flat ? 0 : 2), coverage: seen / (all || 1), area: (f.sw * f.sh * all) / weight.length };
   }
-  // A surface nobody photographed at all takes the average colour of the walls.
-  const known = SURFACES.filter((n) => result[n].coverage > 0.02);
-  for (const n of SURFACES) if (result[n].coverage <= 0.02) paint(result[n].image, average(known.filter((k) => k !== 'floor').map((k) => result[k].image)));
+  // A surface nobody photographed at all, like the far side of a column, takes the colour of the walls beside it, or else of all walls.
+  const known = SURFACES.filter((n) => result[n].coverage > 0.02), walls = SURFACES.filter((n) => n !== 'floor' && n !== 'ceiling');
+  for (const n of SURFACES) if (!known.includes(n)) {
+    const i = walls.indexOf(n), beside = i < 0 ? [] : [walls.at(i - 1), walls[(i + 1) % walls.length]].filter((k) => known.includes(k));
+    paint(result[n].image, average((beside.length ? beside : known.filter((k) => k !== 'floor')).map((k) => result[k].image)));
+  }
   const area = SURFACES.reduce((s, n) => s + result[n].area, 0);
   return { surfaces: result, gains, coverage: SURFACES.reduce((s, n) => s + result[n].coverage * result[n].area, 0) / area };
 }
@@ -92,13 +125,13 @@ const sure = (c) => { const x = (c[0] + c[1] + c[2]) / 765; return (4 * x * (1 -
 function matchExposure(views, dims) {
   const n = views.length, same = views.map(() => [1, 1, 1]);
   if (n < 2) return same;
-  const pairs = [], uv = [0, 0, 0];
-  for (const name of SURFACES) {
-    const f = surface(name, dims);
+  let pairs = []; const uv = [0, 0, 0];
+  for (const name of surfacesOf(dims)) {
+    const f = surface(name, dims), flat = name === 'floor' || name === 'ceiling'; if (!flat && f.sw < 0.4) continue;
     for (let a = 0.03; a < 1; a += 0.045) for (let b = 0.03; b < 1; b += 0.045) {
-      const p = pointOn(f, a, b), seen = [];
+      const p = pointOn(f, a, b), seen = []; if (flat && dims.outline && !insideRoom(p[0], p[2], dims)) continue;
       views.forEach((s, i) => {
-        if (!s.view.project(p[0], p[1], p[2], uv)) return;
+        if (!s.view.project(p[0], p[1], p[2], uv) || !inSight(s.view, p, dims)) return;
         if (s.mask && sample(s.mask, uv[0], uv[1], s.wrap) > 0) return;
         // A small neighbourhood, because photos do not agree to the pixel.
         const c = [0, 0, 0], q = [0, 0, 0]; for (const [dx, dy] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) { sampleColor(s.image, Math.min(1, Math.max(0, uv[0] + dx * 0.004)), Math.min(1, Math.max(0, uv[1] + dy * 0.006)), s.wrap, q); for (let k = 0; k < 3; k++) c[k] += q[k] / 5; }
@@ -108,6 +141,7 @@ function matchExposure(views, dims) {
     }
   }
   if (pairs.length < 12) return same;
+  if (pairs.length > 9000) { const k = pairs.length / 9000; pairs = Array.from({ length: 9000 }, (_, i) => pairs[Math.floor(i * k)]); }
   const solve = (value, limit) => {
     const g = new Array(n).fill(0);
     for (const loose of [2, 1, 0.5]) for (let it = 0; it < 40; it++) {
@@ -146,8 +180,9 @@ export function developed(image, gain) {
 // wall, not the garden from the window above it.
 export function fillHoles(color, weight, w, h, across = 0) {
   const levels = [{ w, h, c: color, a: typical(color, weight, w, h, across ? 8 : 1) }];
-  while (levels.at(-1).w > 2 || levels.at(-1).h > 2) {
-    const p = levels.at(-1), flat = levels.length <= across && p.w > 8, nw = Math.max(1, p.w >> 1), nh = flat ? p.h : Math.max(1, p.h >> 1), rows = flat ? 1 : 2;
+  // Halved upwards, down to a single point: what is seen only in the last column still reaches everything else.
+  while (levels.at(-1).w > 1 || levels.at(-1).h > 1) {
+    const p = levels.at(-1), flat = levels.length <= across && p.w > 8, nw = (p.w + 1) >> 1, nh = flat ? p.h : (p.h + 1) >> 1, rows = flat ? 1 : 2;
     p.rows = rows;
     const c = new Float32Array(nw * nh * 3), a = new Float32Array(nw * nh);
     for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) {
@@ -159,7 +194,6 @@ export function fillHoles(color, weight, w, h, across = 0) {
       if (s) { c[i * 3] /= s; c[i * 3 + 1] /= s; c[i * 3 + 2] /= s; a[i] = Math.min(1, s); }
     }
     levels.push({ w: nw, h: nh, c, a });
-    if (nw === 1 && nh === 1) break;
   }
   for (let l = levels.length - 2; l >= 0; l--) {
     const p = levels[l], q = levels[l + 1];

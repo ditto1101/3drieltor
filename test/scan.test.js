@@ -9,6 +9,7 @@ import { edgePixels, straighten } from '../src/recon/edges.js';
 import { photoRatio } from '../src/recon/depth.js';
 import { occupancy } from '../src/recon/relief.js';
 import { scanRoom, netSize, placed } from '../src/recon/scan.js';
+import { fitRoom } from '../src/recon/align.js';
 import { drawFrame } from '../src/studio/marker.js';
 
 const WALLS = ['a', 'b', 'c', 'd'], list = WALLS.map((k) => cams[k]), photos = list.map((c) => ({ image: smooth(shoot(c, 1400).image), focal: c.focal }));
@@ -17,14 +18,15 @@ function smooth({ w, h, data }) { const W = w >> 1, H = h >> 1, out = new Uint8C
 const depthOf = (cam, w, h) => { const v = perspectiveView(cam), f = basis(cam.yaw, cam.pitch, cam.roll).f, d = new Float32Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const r = v.ray((x + 0.5) / w, (y + 0.5) / h); d[y * w + x] = trace(cam.pos, r).t * dot(r, f); } return d; };
 // What the network would say: right shapes in a unit of its own, but with a lens 25% too long.
 const LENS = 1.25, UNIT = 0.4;
-const net = (order) => async (images, { w, h }) => {
+const net = (order) => async (images, { w, h }, boxes) => {
   const cs = images.map((im) => list[photos.findIndex((p) => p.image === im)] ?? list[order[0]]), k = [], e = [], first = basis(cs[0].yaw, cs[0].pitch, cs[0].roll), axes = [first.r, first.u.map((v) => -v), first.f];
-  for (const c of cs) {
-    k.push(c.focal * LENS * w, 0, w / 2, 0, c.focal * LENS * w, h / 2, 0, 0, 1);
+  for (const [i, c] of cs.entries()) {
+    const b = boxes[i]; k.push(c.focal * LENS * b.w, 0, b.x + b.w / 2, 0, c.focal * LENS * b.w, b.y + b.h / 2, 0, 0, 1);
     const { f, r, u } = basis(c.yaw, c.pitch, c.roll), d = c.pos.map((v, i) => (v - cs[0].pos[i]) * UNIT * LENS), at = axes.map((a) => dot(a, d));
     for (const row of [r, u.map((v) => -v), f]) { const m = axes.map((a) => dot(a, row)); e.push(...m, -dot(m, at)); }
   }
-  return { depth: cs.map((c) => depthOf(c, w, h).map((v) => v * UNIT * LENS)), k, e };
+  // Portrait and landscape photos share a frame; what lies beside a photo means nothing.
+  return { depth: cs.map((c, i) => { const b = boxes[i], d = depthOf(c, b.w, b.h), all = new Float32Array(w * h).fill(1); for (let y = 0; y < b.h; y++) for (let x = 0; x < b.w; x++) all[(y + b.y) * w + x + b.x] = d[y * b.w + x] * UNIT * LENS; return all; }), k, e };
 };
 const truth = (i) => { const out = [0, 0, 0]; return wallCorners(WALLS[i], dims).map((p) => { perspectiveView(list[i]).project(...p, out); return [out[0], out[1]]; }); };
 
@@ -42,6 +44,27 @@ test('all sixteen corners and the size of the room are found, in whatever order 
     assert.ok(Math.abs(r.dims.w / (dims.w / dims.h) - 1) < 0.03 && Math.abs(r.dims.l / (dims.l / dims.h) - 1) < 0.03, `size ${r.dims.w} ${r.dims.l}`);
     r.photos.forEach((p, n) => truth(order[n]).forEach(([x, y], k) => assert.ok(Math.hypot(p.corners[k][0] - x, p.corners[k][1] - y) < 0.025, `wall ${WALLS[order[n]]}, corner ${k}: ${p.corners[k]} instead of ${x},${y}`)));
   }
+});
+
+test('one wrong corner does not throw a camera across the room', () => {
+  const k = 1 / dims.h, shots = list.map((c, i) => { const w = 420, h = 315, edges = edgePixels(photos[i].image); return { w, h, depth: depthOf(c, w, h), focal: c.focal, edges, facing: straighten(edges, { yaw: (i * Math.PI) / 2 }, c.focal) }; });
+  // The edge of the table is taken for the edge of the floor, and a shelf for the ceiling.
+  const corners = [0, 1, 2, 3].map(truth), bad = corners[0].map(([x, y], i) => [x, i < 2 ? y + 0.12 : y - 0.2]), found = { looks: [0, 1, 2, 3], corners: [bad, ...corners.slice(1)], poses: list.map((c) => ({ ...c, pos: c.pos.map((v, i) => v * k + [0.05, 0.02, -0.06][i]) })), size: { w: dims.w * k * 1.04, l: dims.l * k * 0.97, h: 1 } };
+  const lost = fitRoom(shots, found), right = fitRoom(shots, found, { trust: true }), off = (r) => Math.max(...r.views.map((v, i) => Math.hypot(...v.pos.map((x, j) => x * dims.h - list[i].pos[j]))));
+  assert.ok(off(right) < 0.15, `${off(right).toFixed(2)} m off`); assert.ok(!lost || lost.score <= right.score || off(lost) < 0.15); assert.equal(fitRoom(shots, { ...found, corners }, { trust: true }), null, 'where both agree one fit is enough');
+});
+
+test('more photos: the four walls are measured by the photos that show them best, the others find their place', async () => {
+  // Two more: one along the room from a corner, one portrait photo of wall B.
+  const extra = [{ ...cams.a, pos: [3.4, 1.5, 4.3], yaw: -0.35 }, { ...cams.b, pos: [0.6, 1.4, 2.9], yaw: Math.PI / 2 + 0.12, focal: 0.75, aspect: 3 / 4 }], six = extra.map((c) => ({ image: smooth(shoot(c, 1000).image), focal: c.focal, memo: {} })), at = list.length;
+  list.push(...extra); photos.push(...six);
+  try {
+    let looks = 0; const run = net([0]), counted = (...q) => { looks++; return run(...q); }, order = [4, 0, 1, 2, 3, 5].map((i) => photos[i]), r = await scanRoom(order, counted, { together: 2400, alone: 700 });
+    assert.deepEqual(r.photos.map((p) => p.look), [0, 0, 1, 2, 3, 1]); assert.equal(r.photos.filter((p) => p.main).length, 4); assert.ok(r.photos.every((p) => p.view), 'all six have their place');
+    assert.ok(Math.abs(r.box.w / (dims.w / dims.h) - 1) < 0.03 && Math.abs(r.box.l / (dims.l / dims.h) - 1) < 0.03, `size ${r.box.w} ${r.box.l}`);
+    [4, 0, 1, 2, 3, 5].forEach((i, n) => { const p = r.photos[n].view.pos, miss = Math.hypot(...list[i].pos.map((v, k) => v - (p[k] - (k === 0 ? r.shift[0] : k === 2 ? r.shift[1] : 0)) * dims.h)); assert.ok(miss < 0.2, `photo ${i} is ${miss.toFixed(2)} m off`); });
+    const before = looks; await scanRoom(order, counted, { together: 2400, alone: 700 }); assert.ok(looks - before < before, 'what is known about a photo alone is not asked again');
+  } finally { list.length = photos.length = at; }
 });
 
 test('a table is told apart from the floor, and what the network bent is bent back', () => {

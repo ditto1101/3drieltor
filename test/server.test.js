@@ -33,7 +33,7 @@ const review = async (id, token, body) => call('POST', `/api/homes/${id}/review`
 const homeFor = async (token, extra) => ({
   title: 'Sunny flat near the park', city: 'Tashkent', district: 'Yunusabad', about: 'Two bright rooms, quiet yard, metro in five minutes.', phone: '+998 90 123 45 67',
   price: 450, bedrooms: 2, area: 64, floor: 3, floors: 9, furnished: true, pets: false, cover: await upload(token, jpeg(), 'image/jpeg'),
-  rooms: [{ name: 'Living room', model: await upload(token, glb(), 'model/gltf-binary'), dims: { w: 4, l: 5, h: 2.7 }, coverage: 0.9, start: { x: 1, z: 1, yaw: 0 } }], ...extra,
+  rooms: [{ name: 'Living room', model: await upload(token, glb(), 'model/gltf-binary'), dims: { w: 4, l: 5, h: 2.7 }, coverage: 0.9, method: 'photos', photos: await Promise.all([1, 2, 3, 4].map(() => upload(token, jpeg(), 'image/jpeg'))), start: { x: 1, z: 1, yaw: 0 } }], ...extra,
 });
 
 test('a home is public only after an administrator approves it', async () => {
@@ -149,7 +149,7 @@ test('deleting a home deletes its files, and stray uploads are swept', async () 
   const h = (await call('POST', '/api/homes', { token: a.token, body: await homeFor(a.token) })).data;
   await upload(a.token, jpeg(), 'image/jpeg');
   await store.sweep(Date.now());
-  assert.equal((await readdir(join(dir, 'data/files'))).length, before + 3, 'fresh uploads stay');
+  assert.equal((await readdir(join(dir, 'data/files'))).length, before + 7, 'fresh uploads stay'); // cover, room, four photos and the stray one
   await call('DELETE', `/api/homes/${h.id}`, { token: a.token });
   assert.equal((await readdir(join(dir, 'data/files'))).length, before + 1);
   await store.sweep(Date.now() + 3 * 86400000);
@@ -162,6 +162,15 @@ test('bad homes are refused with a hint per field', async () => {
   assert.equal(r.status, 422);
   assert.deepEqual(Object.keys(r.data.fields).sort(), ['floors', 'price', 'rooms', 'title']);
   assert.equal((await call('POST', '/api/homes', { token: a.token, raw: '{bad', type: 'application/json' })).status, 400);
+});
+
+test('a room needs its four walls, may have ten photos, and keeps its shape', async () => {
+  const a = await account('shape@x.uz'), body = await homeFor(a.token), room = body.rooms[0], send = (change) => call('POST', '/api/homes', { token: a.token, body: { ...body, rooms: [{ ...room, ...change }] } });
+  const three = await send({ photos: room.photos.slice(0, 3) }); assert.equal(three.status, 422); assert.match(three.data.fields.rooms, /four walls/);
+  assert.equal((await send({ photos: [], method: 'panorama' })).status, 200, 'a 360° photo shows all walls by itself');
+  const outline = [[0, 0], [2.5, 0], [2.5, 2], [4, 2], [4, 5.00004], [0, 5]], good = await send({ dims: { ...room.dims, outline }, photos: [...room.photos, ...room.photos, ...room.photos] }); assert.equal(good.status, 200);
+  assert.deepEqual(good.data.rooms[0].dims.outline, [[0, 0], [2.5, 0], [2.5, 2], [4, 2], [4, 5], [0, 5]]); assert.equal(good.data.rooms[0].photos.length, 10);
+  for (const bad of [[[0, 0], [4, 5], [4, 0], [0, 5]], [[0, 0], [9, 0], [9, 5], [0, 5]], 'x', [], [[0, 0], [4, 0], ['4', 5], [0, 5]], Array.from({ length: 60 }, (_, i) => [2 - 2 * Math.cos(i / 9.6), 2 - 2 * Math.sin(i / 9.6)])]) assert.equal((await send({ dims: { ...room.dims, outline: bad } })).status, 422, JSON.stringify(bad).slice(0, 60));
 });
 
 test('the site is served, files outside it are not', async () => {

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRoom } from '../src/recon/build.js';
 import { solvePhoto, perspectiveView } from '../src/recon/views.js';
-import { wallCorners, rayToBox, surface, SURFACES } from '../src/recon/room.js';
+import { wallCorners, rayToRoom, surface, SURFACES } from '../src/recon/room.js';
 import { dims, table, base, roomColor, trace, shoot, cams } from './made-up-room.js';
 
 
@@ -67,7 +67,7 @@ test('without a depth model the room is still built, just without furniture', as
 test('every photo is in the file whole, also that of a bare wall, or the viewer would paint its walls black', async () => {
   const names = (r) => JSON.parse(new TextDecoder().decode(r.glb.subarray(20, 20 + new DataView(r.glb.buffer).getUint32(12, true)))).nodes.map((n) => n.name).filter((n) => n.startsWith('furniture'));
   // Depth as the network gives it with the photos; the last photo is told that it sees nothing but walls.
-  const all = Object.values(cams).map((cam, i) => { const { view, image } = shoot(cam, 240), depth = Float32Array.from(image.disparity, (d) => 3.7 / (d - 0.4)); if (i === 3) for (let y = 0, k = 0; y < image.h; y++) for (let x = 0; x < image.w; x++, k++) { const r = view.ray((x + 0.5) / image.w, (y + 0.5) / image.h), f = view.ray(0.5, 0.5), n = Math.hypot(...f) * Math.hypot(...r); depth[k] = rayToBox(cam.pos, r, dims) * ((r[0] * f[0] + r[1] * f[1] + r[2] * f[2]) / n); } return { view, image, seen: { w: image.w, h: image.h, depth } }; });
+  const all = Object.values(cams).map((cam, i) => { const { view, image } = shoot(cam, 240), depth = Float32Array.from(image.disparity, (d) => 3.7 / (d - 0.4)); if (i === 3) for (let y = 0, k = 0; y < image.h; y++) for (let x = 0; x < image.w; x++, k++) { const r = view.ray((x + 0.5) / image.w, (y + 0.5) / image.h), f = view.ray(0.5, 0.5), n = Math.hypot(...f) * Math.hypot(...r); depth[k] = rayToRoom(cam.pos, r, dims) * ((r[0] * f[0] + r[1] * f[1] + r[2] * f[2]) / n); } return { view, image, seen: { w: image.w, h: image.h, depth } }; });
   const go = (shots) => buildRoom({ shots, dims, estimateDepth: null, encodeJpeg: async () => new Uint8Array(4) });
   const full = await go(all), plain = await go(all.map((s) => ({ ...s, seen: undefined })));
   assert.deepEqual(names(full), ['furniture_0', 'furniture_1', 'furniture_2', 'furniture_3']); assert.equal(full.extras.layered, true); assert.equal(full.triangles[3][1], 1);

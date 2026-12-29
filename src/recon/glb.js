@@ -1,5 +1,5 @@
 // Binary glTF writer for rooms: textured, unlit meshes, quantised and meshopt-coded.
-import { surface, pointOn, SURFACES } from './room.js';
+import { surface, pointOn, outlineOf, floorTriangles } from './room.js';
 import { encodeAttribute, encodeTriangles } from './compact.js';
 
 const MESHOPT = 'EXT_meshopt_compression';
@@ -66,8 +66,11 @@ export function writeGlb({ meshes, extras, dims }) {
 
 export function surfaceMesh(name, dims) {
   const f = surface(name, dims);
+  if (dims.outline && (name === 'floor' || name === 'ceiling')) {
+    const c = outlineOf(dims), up = name === 'floor', uv = c.map(([x, z]) => [x / dims.w, up ? z / dims.l : 1 - z / dims.l]);
+    return { positions: new Float32Array(c.flatMap(([x, z]) => [x, f.o[1], z])), uvs: new Float32Array(uv.flat()), indices: new Uint32Array(floorTriangles(c).flatMap(([p, q, r]) => (up ? [p, r, q] : [p, q, r]))) };
+  }
   const p = [pointOn(f, 0, 0), pointOn(f, 1, 0), pointOn(f, 1, 1), pointOn(f, 0, 1)];
   return { positions: new Float32Array(p.flat()), uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), indices: new Uint32Array([0, 3, 1, 1, 3, 2]) };
 }
 
-export { SURFACES };

@@ -9,6 +9,6 @@
   .price { color: var(--mist); b { font: 650 1.5rem/1.2 var(--head); font-variation-settings: 'SHRP' 100; color: #fff; letter-spacing: -.02em; } } .meta { color: var(--mist); font-size: .97rem; }
   .rooms { display: flex; align-items: end; gap: .8rem; margin-top: .6rem; color: var(--sky); font-size: .92rem; .sketch { flex: none; max-height: 5.4rem; width: auto; } }
   .sample { position: absolute; right: 0; top: 1.15rem; color: var(--mist); font-size: .85rem; border: 1px solid var(--line-up); border-radius: 6px; padding: .05rem .5rem; }
-  .sketch rect { transition: fill .4s; } &:hover .sketch rect { fill: rgb(143 176 255 / .3); }
+  .sketch polygon { transition: fill .4s; } &:hover .sketch polygon { fill: rgb(143 176 255 / .3); }
 }
 .cards .none { grid-column: 1 / -1; font-size: 1.15rem; }

@@ -3,7 +3,7 @@
 // the wall each photo looks at are projected back into that photo, ready for the owner to check.
 import { solveLinear, levenbergMarquardt } from './solve.js';
 import { perspectiveView, basis, solvePhoto } from './views.js';
-import { rayToBox, wallCorners, WALLS } from './room.js';
+import { rayToRoom, wallCorners, wallsOf, insideRoom, WALLS } from './room.js';
 import { edgeMaps } from './edges.js';
 
 const { hypot, abs, atan2, cos, sin, PI, round, floor, max, min } = Math;
@@ -122,8 +122,44 @@ export function findRoom(shots) {
   const looks = cams.map((c) => { const f = [dot(c.forward, ahead), dot(c.forward, right)]; return ((round(atan2(f[1], f[0]) / (PI / 2)) % 4) + 4) % 4; });
   const corners = looks.map((i, n) => creases(shots[n], cams[n], axes, planes, i, max(...size)) ?? [spot(i, 0, 1), spot(i, 1, 1), spot(i, 1, 0), spot(i, 0, 0)].map((c) => cams[n].project(c)?.slice(0, 2)));
   const [w, l, h] = [planes[1].at + planes[3].at, planes[0].at + planes[2].at, planes[4].at + planes[5].at];
-  if (!(w > 0 && l > 0 && h > 0) || corners.some((c) => c.some((p) => !p))) return null;
-  return { looks, corners, size: { w, l, h } };
+  if (!(w > 0 && l > 0 && h > 0)) return null;
+  // Every camera in the frame of the room, with its height as the unit.
+  const poses = cams.map((c, i) => {
+    const f = [dot(c.forward, ahead), dot(c.forward, right), dot(c.forward, up)], pos = [(dot(c.centre, right) + planes[3].at) / h, (dot(c.centre, up) + planes[5].at) / h, (planes[0].at - dot(c.centre, ahead)) / h];
+    return { pos, yaw: atan2(f[1], f[0]), pitch: Math.asin(max(-1, min(1, f[2]))), roll: 0, focal: shots[i].k[0] / shots[i].w };
+  });
+  return { looks, corners, poses, size: { w, l, h } };
+}
+
+// Points spread evenly over the photo: [u, v, 1 / depth], depth in units of its own middle (`unit`: what 1 / depth was divided by).
+export function spread(s, NX = 40) {
+  const NY = round((NX * s.h) / s.w), list = [];
+  for (let y = 0; y < NY; y++) for (let x = 0; x < NX; x++) { const u = (x + 0.5) / NX, v = (y + 0.5) / NY, z = s.depth[min(s.h - 1, floor(v * s.h)) * s.w + min(s.w - 1, floor(u * s.w))]; if (z > 0) list.push([u, v, 1 / z]); }
+  const mid = list.map((q) => q[2]).sort((a, b) => a - b)[list.length >> 1]; for (const q of list) q[2] /= mid; list.unit = mid; return list;
+}
+
+/**
+ * How the network's 1/depth differs from the bare room `wall` (1/depth of the walls at the same points), after the best
+ * scale and tilt. Furniture is nearer than the walls and stops counting. `keep`: weights from before, for one plain step.
+ */
+export function flatten(list, wall, sigma, keep = null) {
+  const n = list.length, weights = keep ?? new Float64Array(n).fill(1), hold = n * TILT; let f = null;
+  for (let it = 0; it < (keep ? 1 : 6); it++) {
+    const M = Array.from({ length: 4 }, () => [0, 0, 0, 0]), b = [0, 0, 0, 0], r = [0, 0, 0, 1];
+    for (let m = 0; m < n; m++) { const q = list[m], d = q[2], k = weights[m] / (d * d); r[0] = wall[m]; r[1] = q[0] - 0.5; r[2] = q[1] - 0.5; for (let c = 0; c < 4; c++) { b[c] += r[c] * d * k; for (let e = c; e < 4; e++) M[c][e] += r[c] * r[e] * k; } }
+    for (let c = 1; c < 4; c++) { M[c][c] += hold; for (let e = 0; e < c; e++) M[c][e] = M[e][c]; }
+    f = solveLinear(M, b); if (!f || !(f[0] > 0)) return null;
+    if (!keep) for (let m = 0; m < n; m++) { const q = list[m], e = q[2] / max(1e-6, f[0] * wall[m] + f[1] * (q[0] - 0.5) + f[2] * (q[1] - 0.5) + f[3]) - 1, s = e > 0 ? sigma : sigma * 1.8; weights[m] = 1 / (1 + (e / s) ** 2) ** 2; }
+  }
+  return { f, weights };
+}
+
+// 1 / depth of the bare room at the points of `list`.
+export function bareDepth(v, list, D, out = new Float64Array(list.length)) {
+  const { f, r, u } = basis(v.yaw, v.pitch, v.roll), d = [0, 0, 0], F = v.focal, G = v.focal * v.aspect;
+  // Along this direction one step is one metre of depth, so the distance along it is the depth.
+  for (let m = 0; m < list.length; m++) { const a = (list[m][0] - 0.5) / F, b = (0.5 - list[m][1]) / G; for (let i = 0; i < 3; i++) d[i] = f[i] + r[i] * a + u[i] * b; out[m] = 1 / rayToRoom(v.pos, d, D); }
+  return out;
 }
 
 /**
@@ -131,35 +167,30 @@ export function findRoom(shots) {
  * widths) or null, `facing` the direction found from straight lines (edges.js) or null. Depth from the network is
  * trusted only up to what a wrong lens can do to it: along every ray, 1/depth may be scaled and tilted, which keeps
  * flat things flat. Furniture is nearer than the walls and simply stops counting. Height is 1.
+ * `trust`: start from the places of the cameras in `found`, not from the corners; null where both say the same.
+ * `room` given: its size and shape are known already and only the cameras are looked for, starting from `from` (views).
  */
 const TRUST = 6; // what depth counts against edges: a patterned wall has edges everywhere, so edges alone could settle on the wrong ones
 const TILT = 0.01, PULL = 5; // how firmly depth may not be tilted, and how firmly cameras stay where depth put them
-export function fitRoom(shots, found) {
-  const NX = 40, h = 1, rounds = [0.12, 0.07, 0.04, 0.025, 0.025], walls = found.looks.map((i) => WALLS[i]), out = [0, 0, 0];
-  const samples = shots.map((s) => {
-    const aspect = s.w / s.h, NY = round(NX / aspect), list = [];
-    for (let y = 0; y < NY; y++) for (let x = 0; x < NX; x++) { const u = (x + 0.5) / NX, v = (y + 0.5) / NY, z = s.depth[min(s.h - 1, floor(v * s.h)) * s.w + min(s.w - 1, floor(u * s.w))]; if (z > 0) list.push([u, v, 1 / z]); }
-    const mid = list.map((q) => q[2]).sort((a, b) => a - b)[list.length >> 1]; for (const q of list) q[2] /= mid;
-    return { aspect, list };
-  });
-  const dims = { w: found.size.w / found.size.h, l: found.size.l / found.size.h, h }, inside = (v, size) => min(size - 0.04, max(0.04, v));
-  const start = shots.map((s, i) => { const v = solvePhoto({ wall: walls[i], corners: found.corners[i], dims, aspect: samples[i].aspect, focal: s.focal ?? s.facing?.focal }).view; return { ...v, ...s.facing }; });
+export function fitRoom(shots, found, { room: given = null, from = null, trust = false } = {}) {
+  const NX = 40, h = 1, rounds = from ? [0.05, 0.025] : [0.12, 0.07, 0.04, 0.025, 0.025], walls = found.looks.map((i) => WALLS[i]), out = [0, 0, 0];
+  const samples = shots.map((s) => ({ aspect: s.w / s.h, list: spread(s, NX) }));
+  const dims = given ?? { w: found.size.w / found.size.h, l: found.size.l / found.size.h, h }; let apart = false;
+  // `trust`: start where the network put the cameras. Only worth it where the corners say something else.
+  if (trust) { apart = shots.some((s, i) => { const v = solvePhoto({ wall: walls[i], corners: found.corners[i], dims, aspect: samples[i].aspect, focal: s.focal ?? s.facing?.focal }).view; return Math.hypot(...v.pos.map((x, c) => x - found.poses[i].pos[c])) > 0.25; }); if (!apart) return null; }
+  const inside = (v, size) => min(size - 0.04, max(0.04, v));
+  const start = from ?? shots.map((s, i) => {
+    if (given || (trust && apart)) { const v = found.poses[i], k = [dims.w / (found.size.w / found.size.h), 1, dims.l / (found.size.l / found.size.h)]; return { ...v, pos: v.pos.map((x, c) => x * k[c]), ...s.facing, focal: s.focal ?? s.facing?.focal ?? v.focal }; }
+    const v = solvePhoto({ wall: walls[i], corners: found.corners[i], dims, aspect: samples[i].aspect, focal: s.focal ?? s.facing?.focal }).view; return { ...v, ...s.facing }; });
   let p = [Math.log(dims.w), Math.log(dims.l), ...start.flatMap((v) => [inside(v.pos[0], dims.w), min(0.8, max(0.25, v.pos[1])), inside(v.pos[2], dims.l), v.yaw, v.pitch, v.roll, 0])];
-  const N = 7, at = (i) => 2 + i * N, room = (q) => ({ w: Math.exp(q[0]), l: Math.exp(q[1]), h });
+  const N = 7, at = (i) => 2 + i * N, room = (q) => given ?? { w: Math.exp(q[0]), l: Math.exp(q[1]), h };
   const viewOf = (q, i) => { const a = at(i); return perspectiveView({ pos: q.slice(a, a + 3), yaw: q[a + 3], pitch: q[a + 4], roll: q[a + 5], focal: start[i].focal * Math.exp(q[a + 6]), aspect: samples[i].aspect }); };
   // For one photo: how the network's 1/depth differs from the bare room, after the best scale and tilt.
   const compare = (q, i, sigma, keep) => {
-    const v = viewOf(q, i), D = room(q), { list } = samples[i], ax = basis(v.yaw, v.pitch, v.roll).f, n = list.length, wall = new Float64Array(n), weights = keep ?? new Float64Array(n).fill(1), stiff = Math.sqrt(n * TILT);
-    if (!(v.pos[0] > 0.02 && v.pos[0] < D.w - 0.02 && v.pos[1] > 0.02 && v.pos[1] < h - 0.02 && v.pos[2] > 0.02 && v.pos[2] < D.l - 0.02)) return null;
-    for (let m = 0; m < n; m++) { const r = v.ray(list[m][0], list[m][1]); wall[m] = 1 / (rayToBox(v.pos, r, D) * dot(r, ax)); }
-    let f = null;
-    for (let it = 0; it < (keep ? 1 : 6); it++) {
-      const M = Array.from({ length: 4 }, () => [0, 0, 0, 0]), b = [0, 0, 0, 0];
-      for (let m = 0; m < n; m++) { const [x, y, d] = list[m], r = [wall[m], x - 0.5, y - 0.5, 1], k = weights[m] / (d * d); for (let c = 0; c < 4; c++) { b[c] += r[c] * d * k; for (let e = 0; e < 4; e++) M[c][e] += r[c] * r[e] * k; } }
-      for (let c = 1; c < 4; c++) M[c][c] += stiff ** 2;
-      f = solveLinear(M, b); if (!f || !(f[0] > 0)) return null;
-      if (!keep) for (let m = 0; m < n; m++) { const [x, y, d] = list[m], e = d / max(1e-6, f[0] * wall[m] + f[1] * (x - 0.5) + f[2] * (y - 0.5) + f[3]) - 1, s = e > 0 ? sigma : sigma * 1.8; weights[m] = 1 / (1 + (e / s) ** 2) ** 2; }
-    }
+    const v = viewOf(q, i), D = room(q), { list } = samples[i], n = list.length, wall = new Float64Array(n), stiff = Math.sqrt(n * TILT);
+    if (!(v.pos[0] > 0.02 && v.pos[0] < D.w - 0.02 && v.pos[1] > 0.02 && v.pos[1] < h - 0.02 && v.pos[2] > 0.02 && v.pos[2] < D.l - 0.02) || (D.outline && !insideRoom(v.pos[0], v.pos[2], D))) return null;
+    bareDepth(v, list, D, wall);
+    const flat = flatten(list, wall, sigma, keep); if (!flat) return null; const { f, weights } = flat;
     const err = new Float64Array(n); for (let m = 0; m < n; m++) { const [x, y, d] = list[m]; err[m] = Math.sqrt(weights[m]) * ((f[0] * wall[m] + f[1] * (x - 0.5) + f[2] * (y - 0.5) + f[3]) / d - 1); }
     return { err, weights, f, tilt: f.slice(1).map((t) => t * stiff) };
   };
@@ -170,37 +201,41 @@ export function fitRoom(shots, found) {
    */
   function snap() {
     const D0 = room(p), eyes = shots.map((s, i) => {
-      const v = viewOf(p, i), c = compare(p, i, 0.04), a = samples[i].aspect; return { v, a, f: c.f, maps: edgeMaps(s.edges, v), ax: basis(v.yaw, v.pitch, v.roll).f, s, mid: 0 };
+      const v = viewOf(p, i), c = compare(p, i, 0.04), a = samples[i].aspect; return { v, a, f: c.f, maps: edgeMaps(s.edges, v), axes: basis(v.yaw, v.pitch, v.roll) };
     });
     // Does the photo see the bare room at this point, or is a cupboard in the way?
-    for (const e of eyes) { const l = samples[eyes.indexOf(e)].list, W = 40, H = round(W / e.a); e.see = new Float32Array(W * H); for (const [x, y, d] of l) { const r = e.v.ray(x, y), wall = 1 / (rayToBox(e.v.pos, r, D0) * dot(r, e.ax)), k = d / (e.f[0] * wall + e.f[1] * (x - 0.5) + e.f[2] * (y - 0.5) + e.f[3]) - 1; e.see[floor(y * H) * W + floor(x * W)] = k < 0.14 ? 1 : max(0.05, 1 - (k - 0.14) * 6); } e.sw = W; e.sh = H; }
+    for (const [i, e] of eyes.entries()) { const l = samples[i].list, W = 40, H = round(W / e.a), wall = bareDepth(e.v, l, D0); e.see = new Float32Array(W * H); l.forEach(([x, y, d], m) => { const k = d / (e.f[0] * wall[m] + e.f[1] * (x - 0.5) + e.f[2] * (y - 0.5) + e.f[3]) - 1; e.see[floor(y * H) * W + floor(x * W)] = k < 0.14 ? 1 : max(0.05, 1 - (k - 0.14) * 6); }); e.sw = W; e.sh = H; }
     const score = (e, D, pos, sigma) => {
-      const v = perspectiveView({ ...e.v, pos }), k = 0.5 / sigma ** 2; let sum = 0;
+      const { f, r, u } = e.axes, F = e.v.focal, G = F * e.a, k = 0.5 / sigma ** 2, d = [0, 0, 0]; let sum = 0;
       const crease = (axis, a, b) => {
-        let hit = 0, seen = 0; const N = 24;
+        let hit = 0, seen = 0; const N = sigma > 0.012 ? 14 : 24, m = e.maps[axis], ax = a[0] - pos[0], ay = a[1] - pos[1], az = a[2] - pos[2], bx = b[0] - a[0], by = b[1] - a[1], bz = b[2] - a[2];
+        const z0 = f[0] * ax + f[1] * ay + f[2] * az, z1 = f[0] * bx + f[1] * by + f[2] * bz, x0 = r[0] * ax + r[1] * ay + r[2] * az, x1 = r[0] * bx + r[1] * by + r[2] * bz, y0 = u[0] * ax + u[1] * ay + u[2] * az, y1 = u[0] * bx + u[1] * by + u[2] * bz;
         for (let i = 0; i < N; i++) {
-          const t = (i + 0.5) / N; if (!v.project(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, out)) continue;
-          const m = e.maps[axis], w = e.see[min(e.sh - 1, floor(out[1] * e.sh)) * e.sw + min(e.sw - 1, floor(out[0] * e.sw))], d = m.data[min(m.h - 1, floor(out[1] * m.h)) * m.w + min(m.w - 1, floor(out[0] * m.w))];
-          hit += w * Math.exp(-d * d * k); seen += w;
+          const t = (i + 0.5) / N, z = z0 + z1 * t; if (z < 1e-3) continue; const p = 0.5 + (F * (x0 + x1 * t)) / z, q = 0.5 - (G * (y0 + y1 * t)) / z; if (!(p >= 0 && p < 1 && q >= 0 && q < 1)) continue;
+          if (D.outline) { d[0] = ax + bx * t; d[1] = ay + by * t; d[2] = az + bz * t; if (rayToRoom(pos, d, D) < 0.98) continue; } // behind another wall
+          const w = e.see[floor(q * e.sh) * e.sw + floor(p * e.sw)], o = m.data[floor(q * m.h) * m.w + floor(p * m.w)];
+          hit += w * Math.exp(-o * o * k); seen += w;
         }
         // A crease of which only a little is visible proves little.
         if (seen > 0) sum += (hit / seen) * min(1, seen / (N * 0.5));
       };
-      for (const X of [0, D.w]) for (const Z of [0, D.l]) crease(1, [X, 0, Z], [X, h, Z]);
-      for (const Y of [0, h]) { for (const Z of [0, D.l]) crease(0, [0, Y, Z], [D.w, Y, Z]); for (const X of [0, D.w]) crease(2, [X, Y, 0], [X, Y, D.l]); }
+      for (const e of wallsOf(D)) {
+        crease(1, [e.x, 0, e.z], [e.x, h, e.z]); const axis = abs(e.dz) < e.len * 0.01 ? 0 : abs(e.dx) < e.len * 0.01 ? 2 : -1;
+        if (axis >= 0) for (const Y of [0, h]) crease(axis, [e.x, Y, e.z], [e.x + e.dx, Y, e.z + e.dz]);
+      }
       return sum;
     };
     const place = (e, D, from, sigma, sizes) => {
-      const cost = (q) => (q[0] < 0.03 || q[0] > D.w - 0.03 || q[2] < 0.03 || q[2] > D.l - 0.03 || q[1] < 0.2 || q[1] > 0.85 ? -9 : score(e, D, q, sigma) - ((q[0] / D.w - e.v.pos[0] / D0.w) ** 2 * D.w ** 2 + (q[1] - e.v.pos[1]) ** 2 + (q[2] / D.l - e.v.pos[2] / D0.l) ** 2 * D.l ** 2) * PULL);
+      const cost = (q) => (q[0] < 0.03 || q[0] > D.w - 0.03 || q[2] < 0.03 || q[2] > D.l - 0.03 || q[1] < 0.2 || q[1] > 0.85 || (D.outline && !insideRoom(q[0], q[2], D)) ? -9 : score(e, D, q, sigma) - ((q[0] / D.w - e.v.pos[0] / D0.w) ** 2 * D.w ** 2 + (q[1] - e.v.pos[1]) ** 2 + (q[2] / D.l - e.v.pos[2] / D0.l) ** 2 * D.l ** 2) * PULL);
       let q = from, s = cost(q);
       for (const size of sizes) for (let go = true, n = 0; go && n < 12; n++) { go = false; for (let i = 0; i < 3; i++) for (const d of [-size, size]) { const t = [...q]; t[i] += d; const c = cost(t); if (c > s) { s = c; q = t; go = true; } } }
       return { s, q };
     };
     // How much of what the network saw agrees with camera i standing at `pos` in a room of size D (0 to 1).
     const agree = (i, D, pos) => { const q = [...p]; q[0] = Math.log(D.w); q[1] = Math.log(D.l); q.splice(at(i), 3, ...pos); const c = compare(q, i, 0.04); return c ? c.weights.reduce((t, x) => t + x, 0) / c.weights.length : 0; };
-    let best = null;
-    for (let a = -6; a <= 6; a++) for (let b = -6; b <= 6; b++) {
-      const D = { w: D0.w * 1.03 ** a, l: D0.l * 1.03 ** b, h }, got = eyes.map((e) => place(e, D, [(e.v.pos[0] / D0.w) * D.w, e.v.pos[1], (e.v.pos[2] / D0.l) * D.l], 0.015, [0.08, 0.04, 0.02])), s = got.reduce((t, g, i) => t + g.s + agree(i, D, g.q) * TRUST, 0) - (a * a + b * b) * 0.01;
+    let best = null; const wide = given ? 0 : 6, fine = given ? 0 : 2;
+    for (let a = -wide; a <= wide; a++) for (let b = -wide; b <= wide; b++) {
+      const D = given ?? { w: D0.w * 1.03 ** a, l: D0.l * 1.03 ** b, h }, got = eyes.map((e) => place(e, D, [(e.v.pos[0] / D0.w) * D.w, e.v.pos[1], (e.v.pos[2] / D0.l) * D.l], 0.015, [0.08, 0.04, 0.02])), s = got.reduce((t, g, i) => t + g.s + agree(i, D, g.q) * TRUST, 0) - (a * a + b * b) * 0.01;
       if (!best || s > best.s) best = { s, D, got };
     }
     // The edge of a desk can pass for the edge of the floor. Try other heights, and let depth have a say in which one is right.
@@ -212,18 +247,23 @@ export function fitRoom(shots, found) {
     });
     for (const [k, sigma] of [[0.012, 0.008], [0.006, 0.006], [0.003, 0.005]]) {
       const base = best; best = null;
-      for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) { const D = { w: base.D.w * (1 + a * k), l: base.D.l * (1 + b * k), h }, got = eyes.map((e, i) => place(e, D, base.got[i].q, sigma, [0.01, 0.004])), s = got.reduce((t, g) => t + g.s, 0); if (!best || s > best.s) best = { s, D, got }; }
+      for (let a = -fine; a <= fine; a++) for (let b = -fine; b <= fine; b++) { const D = given ?? { w: base.D.w * (1 + a * k), l: base.D.l * (1 + b * k), h }, got = eyes.map((e, i) => place(e, D, base.got[i].q, sigma, [0.01, 0.004])), s = got.reduce((t, g) => t + g.s, 0); if (!best || s > best.s) best = { s, D, got }; }
     }
     p[0] = Math.log(best.D.w); p[1] = Math.log(best.D.l); best.got.forEach((g, i) => p.splice(at(i), 3, ...g.q)); match = best.got.reduce((t, g, i) => t + g.s + agree(i, best.D, g.q) * TRUST, 0);
   }
   for (const sigma of rounds) {
     const weights = shots.map((_, i) => compare(p, i, sigma)?.weights); if (weights.some((x) => !x)) return null;
-    const cost = (q) => {
-      const r = [];
-      for (let i = 0; i < shots.length; i++) {
-        const c = compare(q, i, sigma, weights[i]), a = at(i), firm = shots[i].facing ? 25 : 0; if (!c) return null; for (const e of c.err) r.push(e); r.push(...c.tilt);
-        r.push(q[a + 6] * (shots[i].focal ? 60 : firm ? 12 : 2), q[a + 5] * 2, q[a + 1] - 0.52);
-        if (firm) r.push((q[a + 3] - shots[i].facing.yaw) * firm, (q[a + 4] - shots[i].facing.pitch) * firm, (q[a + 5] - shots[i].facing.roll) * firm);
+    const one = (q, i) => {
+      const c = compare(q, i, sigma, weights[i]), a = at(i), firm = shots[i].facing ? 25 : 0; if (!c) return null; const r = [...c.err, ...c.tilt];
+      r.push(q[a + 6] * (shots[i].focal ? 60 : firm ? 12 : 2), q[a + 5] * 2, q[a + 1] - 0.52);
+      if (firm) r.push((q[a + 3] - shots[i].facing.yaw) * firm, (q[a + 4] - shots[i].facing.pitch) * firm, (q[a + 5] - shots[i].facing.roll) * firm);
+      return r;
+    };
+    // A camera that did not move sees what it saw before: most of the work of the slope calculation is saved.
+    const last = shots.map(() => []), cost = (q) => {
+      const r = []; for (let i = 0; i < shots.length; i++) {
+        const key = [q[0], q[1], ...q.slice(at(i), at(i) + N)]; let c = last[i].find((l) => l.key.every((v, k) => v === key[k])); if (!c) { c = { key, r: one(q, i) }; last[i] = [c, ...last[i].slice(0, 1)]; }
+        if (!c.r) return null; for (const e of c.r) r.push(e);
       }
       return r;
     };

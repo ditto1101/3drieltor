@@ -1,5 +1,5 @@
 // A photo with points you drag onto the corners of a wall, a magnifier, and the room drawn over it.
-import { surface, pointOn } from '../recon/room.js';
+import { outlineOf, rayToRoom } from '../recon/room.js';
 import { basis } from '../recon/views.js';
 
 export class Marker {
@@ -76,22 +76,26 @@ export function drawFrame(c, corners, { turned, pitch, roll, focal, aspect }, to
   c.stroke(); c.restore();
 }
 
-const LINES = ['floor', 'ceiling', 'a', 'b', 'c', 'd'];
-// The whole room as the camera saw it. If the lines follow the real edges, the corners are right.
-export function drawRoom(c, view, dims, toPx, { color = '#ffffff', width = 2, dash = [] } = {}) {
-  const out = [0, 0, 0], pano = view.type === 'panorama';
-  c.save(); c.lineWidth = width; c.strokeStyle = color; c.setLineDash(dash); c.lineJoin = 'round'; c.beginPath();
-  for (const name of LINES) {
-    const f = surface(name, dims), at = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]];
-    let last = null;
-    for (let e = 0; e < 4; e++) for (let k = 0; k <= 40; k++) {
-      const s = at[e][0] + (at[e + 1][0] - at[e][0]) * (k / 40), t = at[e][1] + (at[e + 1][1] - at[e][1]) * (k / 40);
-      view.project(...pointOn(f, s, t), out);
-      if (!pano && (out[2] < 0.08 || Math.abs(out[0]) > 8 || Math.abs(out[1]) > 8)) { last = null; continue; }
-      const p = toPx([out[0], out[1]]);
-      if (last && !(pano && Math.abs(last[0] - out[0]) > 0.5)) c.lineTo(...p); else c.moveTo(...p);
-      last = [out[0], out[1]];
+// The edges of the room as a photo sees them, in parts of the photo: a list of lines, each [[u, v], ...]. Edges behind a
+// corner of the room are left out. If these lines follow the real edges, the room is right.
+export function roomLines(view, dims) {
+  const p = outlineOf(dims), { h } = dims, pano = view.type === 'panorama', out = [], uv = [0, 0, 0], [ex, ey, ez] = view.pos, STEPS = 40;
+  const edge = (a, b) => {
+    let line = null, last = null;
+    for (let k = 0; k <= STEPS; k++) {
+      const q = [0, 1, 2].map((i) => a[i] + ((b[i] - a[i]) * k) / STEPS), hidden = dims.outline && rayToRoom([ex, h / 2, ez], [q[0] - ex, 0, q[2] - ez], dims) < 0.985;
+      view.project(...q, uv);
+      if (hidden || (!pano && (uv[2] < 0.03 * h || Math.abs(uv[0]) > 8 || Math.abs(uv[1]) > 8))) { line = null; continue; }
+      if (!line || (pano && Math.abs(last - uv[0]) > 0.5)) out.push((line = [])); line.push([uv[0], uv[1]]); last = uv[0];
     }
-  }
+  };
+  p.forEach(([x, z], i) => { const [a, b] = p[(i + 1) % p.length]; edge([x, 0, z], [a, 0, b]); edge([x, h, z], [a, h, b]); edge([x, 0, z], [x, h, z]); });
+  return out.filter((l) => l.length > 1);
+}
+export function drawRoom(c, view, dims, toPx, { color = '#ffffff', width = 2, dash = [] } = {}) {
+  c.save(); c.lineWidth = width; c.strokeStyle = color; c.setLineDash(dash); c.lineJoin = 'round'; c.beginPath();
+  for (const l of roomLines(view, dims)) l.forEach((q, i) => (i ? c.lineTo(...toPx(q)) : c.moveTo(...toPx(q))));
   c.stroke(); c.restore();
 }
+/** The same lines for an <svg viewBox="0 0 1 1"> laid over the photo. */
+export const roomPath = (view, dims) => roomLines(view, dims).map((l) => `M${l.map(([u, v]) => `${u.toFixed(4)} ${v.toFixed(4)}`).join('L')}`).join('');

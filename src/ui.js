@@ -1,5 +1,6 @@
 // Small shared pieces of interface.
-import { html, nothing, render } from 'lit-html';
+import { html, nothing, render, svg } from 'lit-html';
+import { floorArea, outlineOf } from './recon/room.js';
 import { until } from 'lit-html/directives/until.js';
 import { api } from './data/api.js';
 import { t, locale } from './i18n.js';
@@ -11,7 +12,7 @@ export const money = (v) => `$${Number(v).toLocaleString(locale())}`;
 export const metres = (v) => Number(v).toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 export const date = (v) => new Date(v).toLocaleDateString(locale(), { day: 'numeric', month: 'short', year: 'numeric' });
 export const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-export const roomsArea = (h) => h.rooms.reduce((s, r) => s + r.dims.w * r.dims.l, 0);
+export const roomsArea = (h) => h.rooms.reduce((s, r) => s + floorArea(r.dims), 0);
 export const bedrooms = (n) => (n === 0 ? t('Studio') : t(n === 1 ? '{n} bedroom' : '{n} bedrooms', { n }));
 
 const urls = new Map();
@@ -29,11 +30,9 @@ const ICONS = {
 // To-scale outline of the rooms: lets you compare sizes at a glance.
 export function planSketch(rooms, px = 9) {
   let x = 1; const h = Math.max(...rooms.map((r) => r.dims.l)) * px + 2;
-  const boxes = rooms.map((r) => { const b = { x, w: r.dims.w * px, h: r.dims.l * px }; x += b.w + 5; return b; });
-  return html`<svg class="sketch" width=${x - 3} height=${h} aria-hidden="true">${boxes.map((b) => svgRect(b, h))}</svg>`;
+  const boxes = rooms.map((r) => { const b = { x, dims: r.dims, h: r.dims.l * px }; x += r.dims.w * px + 5; return b; });
+  return html`<svg class="sketch" width=${x - 3} height=${h} aria-hidden="true">${boxes.map((b) => svg`<polygon points=${outlineOf(b.dims).map(([a, z]) => `${b.x + a * px},${h - b.h - 1 + z * px}`).join(' ')} />`)}</svg>`;
 }
-import { svg } from 'lit-html';
-const svgRect = (b, h) => svg`<rect x=${b.x} y=${h - b.h - 1} width=${b.w} height=${b.h} />`;
 
 export const statusName = (s) => t({ pending: 'Waiting for review', approved: 'On the site', rejected: 'Needs changes', hidden: 'Hidden by you' }[s]);
 export const status = (s) => html`<span class="status" data-s=${s}>${statusName(s)}</span>`;

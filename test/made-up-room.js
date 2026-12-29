@@ -1,6 +1,6 @@
 // A made-up room with known colours and one table, "photographed" by ray tracing from four spots.
 import { perspectiveView } from '../src/recon/views.js';
-import { rayToBox } from '../src/recon/room.js';
+import { rayToRoom } from '../src/recon/room.js';
 import { dot } from '../src/recon/solve.js';
 
 export const dims = { w: 4, l: 5, h: 2.6 };
@@ -14,7 +14,7 @@ export function roomColor(p) {
   return base[name].map((v) => v * (check ? 1 : 0.85));
 }
 export function trace(o, d) {
-  let t = rayToBox(o, d, dims), hit = null, near = -Infinity, far = Infinity;
+  let t = rayToRoom(o, d, dims), hit = null, near = -Infinity, far = Infinity;
   for (let k = 0; k < 3; k++) {
     const a = (table.lo[k] - o[k]) / d[k], b = (table.hi[k] - o[k]) / d[k];
     near = Math.max(near, Math.min(a, b)); far = Math.min(far, Math.max(a, b));

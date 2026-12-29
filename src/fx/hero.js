@@ -2,7 +2,7 @@
 // photos, and the camera steps inside. Scroll drives it, the pointer adds a little parallax.
 import { WebGLRenderer, Scene, PerspectiveCamera, Group, Vector3, LineSegments, LineLoop, BufferGeometry, Float32BufferAttribute, LineBasicMaterial, SRGBColorSpace, MathUtils, CatmullRomCurve3, CubeCamera, WebGLCubeRenderTarget, HalfFloatType } from 'three';
 import { loadRoom, disposeRoom } from '../walk/viewer.js';
-import { surface, pointOn, rayToBox } from '../recon/room.js';
+import { surface, pointOn, rayToRoom } from '../recon/room.js';
 
 const { smoothstep: ss, lerp } = MathUtils;
 const HALF = Math.PI / 2;
@@ -88,7 +88,7 @@ export class Hero {
     for (let i = 0; i < n; i++) {
       v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
       const d = [v.x - shot[0], v.y - shot[1], v.z - shot[2]], len = Math.hypot(...d) || 1, u = d.map((x) => x / len);
-      const far = Math.max(0, rayToBox(shot, u, this.dims) - len - 0.015);
+      const far = Math.max(0, rayToRoom(shot, u, this.dims) - len - 0.015);
       for (let k = 0; k < 3; k++) shift[i * 3 + k] = u[k] * far;
     }
     mesh.geometry.setAttribute('shift', new Float32BufferAttribute(shift, 3));

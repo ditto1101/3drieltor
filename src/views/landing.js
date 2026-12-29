@@ -44,7 +44,7 @@ export async function mount(root) {
     <section class="owners" id="s-owners">
       <div class="inner"><h2 class="fade-up">${t('Renting out a home? Four photos are enough')}</h2>
         <ol>
-          <li class="fade-up"><h3>${t('Photograph each wall')}</h3><p>${t('Stand with your back to the opposite wall and take one photo per wall. A single 360° photo works too.')}</p></li>
+          <li class="fade-up"><h3>${t('Photograph each wall')}</h3><p>${t('Stand with your back to the opposite wall and take one photo per wall. A few more make the room sharper. A single 360° photo works too.')}</p></li>
           <li class="fade-up" style="--n:1"><h3>${t('Mark the corners')}</h3><p>${t('Drag four points onto the corners of each wall. The room is built in your browser in about a minute.')}</p></li>
           <li class="fade-up" style="--n:2"><h3>${t('Send it for review')}</h3><p>${t('An administrator walks through the room and checks the details. After approval the home appears on the site.')}</p></li>
         </ol>

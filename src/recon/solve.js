@@ -1,4 +1,4 @@
-// Levenberg-Marquardt with a numeric Jacobian. Small problems only (under ~10 parameters).
+// Levenberg-Marquardt with a numeric Jacobian, up to some 80 parameters.
 export function levenbergMarquardt(residuals, start, { iterations = 80, step = 1e-5 } = {}) {
   let p = [...start];
   let r = residuals(p);
@@ -12,7 +12,10 @@ export function levenbergMarquardt(residuals, start, { iterations = 80, step = 1
       const rj = residuals(q);
       return rj.map((x, i) => (x - r[i]) / step);
     });
-    const A = Array.from({ length: n }, (_, a) => Array.from({ length: n }, (_, b) => dot(J[a], J[b])));
+    // With many cameras most numbers touch only a few of the errors: zeros are left out.
+    const rows = J.map((row) => { const at = []; for (let i = 0; i < row.length; i++) if (row[i]) at.push(i); return at; });
+    const A = J.map(() => new Array(n));
+    for (let a = 0; a < n; a++) for (let b = a; b < n; b++) { const at = rows[a].length < rows[b].length ? rows[a] : rows[b], x = J[a], y = J[b]; let s = 0; for (const i of at) s += x[i] * y[i]; A[a][b] = A[b][a] = s; }
     const g = J.map((row) => -dot(row, r));
     let improved = false;
     for (let tries = 0; tries < 8; tries++) {

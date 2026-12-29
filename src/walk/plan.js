@@ -1,5 +1,6 @@
 // The live floor plan: the room from above, you as a dot, and your distance to all four walls.
 import { metres, t } from '../ui.js';
+import { outlineOf, insideRoom } from '../recon/room.js';
 
 const YOU = '#ffc53d';
 
@@ -11,7 +12,7 @@ export class Plan {
   at(e) {
     if (!this.dims) return null;
     const r = this.canvas.getBoundingClientRect(), x = ((e.clientX - r.left) / r.width * this.w - this.pad) / this.k, z = ((e.clientY - r.top) / r.height * this.h - this.pad) / this.k;
-    return x >= 0 && z >= 0 && x <= this.dims.w && z <= this.dims.l ? { x, z } : null;
+    return insideRoom(x, z, this.dims) ? { x, z } : null;
   }
   setRoom(picture, dims, box = 220) {
     this.picture = picture; this.dims = dims; this.pad = 26;
@@ -24,16 +25,17 @@ export class Plan {
     const { ctx: c, k, pad, dims, w, h } = this; if (!dims) return;
     const X = pad + x * k, Z = pad + z * k, R = dims.w * k, B = dims.l * k;
     c.clearRect(0, 0, w, h);
-    c.save(); c.beginPath(); c.rect(pad, pad, R, B); c.clip();
+    const room = new Path2D(); outlineOf(dims).forEach(([a, b], i) => room[i ? 'lineTo' : 'moveTo'](pad + a * k, pad + b * k)); room.closePath();
+    c.save(); c.clip(room);
     c.fillStyle = '#10265f'; c.fillRect(pad, pad, R, B);
     if (this.picture) { c.globalAlpha = 0.92; c.drawImage(this.picture, pad, pad, R, B); c.globalAlpha = 0.34; c.fillStyle = '#0a1a44'; c.globalCompositeOperation = 'multiply'; c.fillRect(pad, pad, R, B); c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1; }
     const g = c.createRadialGradient(X, Z, 0, X, Z, 62); g.addColorStop(0, 'rgba(255,197,61,.75)'); g.addColorStop(1, 'rgba(255,197,61,0)');
     c.fillStyle = g; c.beginPath(); c.moveTo(X, Z); c.arc(X, Z, 62, yaw - Math.PI / 2 - 0.62, yaw - Math.PI / 2 + 0.62); c.fill();
     c.restore();
-    c.strokeStyle = '#f1f5ff'; c.lineWidth = 3; c.strokeRect(pad, pad, R, B);
+    c.strokeStyle = '#f1f5ff'; c.lineWidth = 3; c.lineJoin = 'miter'; c.stroke(room);
     // Dimension lines, the way a surveyor draws them.
     c.strokeStyle = 'rgba(143,176,255,.8)'; c.lineWidth = 1; c.setLineDash([3, 3]); c.beginPath();
-    c.moveTo(X, pad); c.lineTo(X, pad + B); c.moveTo(pad, Z); c.lineTo(pad + R, Z); c.stroke(); c.setLineDash([]);
+    if (toWall) { c.moveTo(X, Z - toWall.a * k); c.lineTo(X, Z + toWall.c * k); c.moveTo(X - toWall.d * k, Z); c.lineTo(X + toWall.b * k, Z); c.stroke(); } c.setLineDash([]);
     if (route.length) { c.strokeStyle = '#fff'; c.lineWidth = 2; c.beginPath(); c.moveTo(X, Z); for (const [a, b] of route) c.lineTo(pad + a * k, pad + b * k); c.stroke(); }
     c.fillStyle = YOU; c.strokeStyle = '#050e26'; c.lineWidth = 2.5; c.beginPath(); c.arc(X, Z, 6.5, 0, 7); c.fill(); c.stroke();
     if (toWall) {

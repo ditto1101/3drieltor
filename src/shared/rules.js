@@ -1,6 +1,8 @@
+import { soundOutline } from '../recon/room.js';
+
 // What a valid account and a valid home look like. Used by the forms and again by the server.
 export const CITIES = ['Tashkent', 'Samarkand', 'Bukhara', 'Namangan', 'Andijan', 'Fergana', 'Khiva', 'Nukus'];
-export const LIMITS = { photos: 24 * 1024 * 1024, file: 20 * 1024 * 1024, perUser: 400 * 1024 * 1024, rooms: 8, open: 20 };
+export const LIMITS = { photos: 24 * 1024 * 1024, file: 20 * 1024 * 1024, perUser: 400 * 1024 * 1024, rooms: 8, open: 20, shots: 10 };
 export const FILE_TYPES = ['image/jpeg', 'image/webp', 'model/gltf-binary'];
 
 export class Problem extends Error {
@@ -46,11 +48,16 @@ export function checkHome(input) {
   for (const r of rooms.slice(0, LIMITS.rooms)) {
     const d = r?.dims ?? {}, name = text(r?.name);
     if (!isFileId(r?.model) || !within(d.w, 0.8, 30) || !within(d.l, 0.8, 30) || !within(d.h, 1.6, 12)) { f.rooms = 'One of the rooms is damaged. Build it again.'; break; }
+    // A room that is no plain rectangle: its floor corners, inside the box w x l.
+    const shape = d.outline == null ? null : Array.isArray(d.outline) ? d.outline.map((p) => (Array.isArray(p) ? p.map((n) => (within(n, -0.002, 30.002) ? round(n) : NaN)) : p)) : [];
+    if (shape && (!soundOutline(shape, 0.05) || shape.some(([x, z]) => x > d.w + 0.002 || z > d.l + 0.002))) { f.rooms = 'One of the rooms is damaged. Build it again.'; break; }
+    const photos = (Array.isArray(r.photos) ? r.photos : []).filter(isFileId).slice(0, LIMITS.shots), method = r.method === 'panorama' ? 'panorama' : 'photos';
+    if (method === 'photos' && photos.length < 4) { f.rooms = 'A room needs a photo of each of its four walls. Build it again.'; break; }
     if (name.length < 2 || name.length > 40) { f.rooms = 'Name every room, for example Living room.'; break; }
     const s = r.start ?? {};
     v.rooms.push({
-      name, model: r.model, dims: { w: round(d.w), l: round(d.l), h: round(d.h) }, coverage: within(r.coverage, 0, 1) ? round(r.coverage) : 0,
-      method: r.method === 'panorama' ? 'panorama' : 'photos', photos: (Array.isArray(r.photos) ? r.photos : []).filter(isFileId).slice(0, 6),
+      name, model: r.model, dims: { w: round(d.w), l: round(d.l), h: round(d.h), ...(shape && { outline: shape }) }, coverage: within(r.coverage, 0, 1) ? round(r.coverage) : 0,
+      method, photos,
       start: within(s.x, 0, 30) && within(s.z, 0, 30) && within(s.yaw, -10, 10) ? { x: round(s.x), z: round(s.z), yaw: round(s.yaw) } : null,
     });
   }

@@ -1,12 +1,12 @@
 """The whole journey in a real browser: propose, send back, correct, approve, see it, walk in it.
 
-python3 test/browser/journey.py <site url> [--server admin@mail password] [--webkit] [--phone] [--shots DIR]
-Needs Python Playwright. Demo mode uses the demo accounts; --server creates its own owner and renter.
+python3 test/browser/journey.py <site url> [--server admin@mail password] [--webkit] [--phone] [--heic] [--shots DIR]
+Needs Python Playwright. --heic uploads the photos as iPhone files. Demo mode uses the demo accounts; --server creates its own owner and renter.
 """
 import argparse, asyncio, sys, time
 from playwright.async_api import async_playwright
 
-a = argparse.ArgumentParser(); a.add_argument('url'); a.add_argument('--server', nargs=2); a.add_argument('--webkit', action='store_true'); a.add_argument('--phone', action='store_true'); a.add_argument('--shots'); a.add_argument('--no-model', action='store_true')
+a = argparse.ArgumentParser(); a.add_argument('url'); a.add_argument('--server', nargs=2); a.add_argument('--webkit', action='store_true'); a.add_argument('--heic', action='store_true'); a.add_argument('--phone', action='store_true'); a.add_argument('--shots'); a.add_argument('--no-model', action='store_true')
 o = a.parse_args(); BASE = o.url.rstrip('/') + '/'; bad = []; n = 0; stamp = str(time.time_ns() // 1000)
 
 async def main():
@@ -14,7 +14,7 @@ async def main():
         b = await (p.webkit.launch() if o.webkit else p.chromium.launch(args=['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--enable-unsafe-webgpu']))
         size = {'width': 390, 'height': 844} if o.phone else {'width': 1440, 'height': 860}
         ctx = await b.new_context(viewport=size, locale='en-US', has_touch=o.phone, is_mobile=o.phone and not o.webkit); pg = await ctx.new_page(); pg.set_default_timeout(15000)
-        noise = ('Lit is in dev', 'GPU stall', 'responded with a status of 4') + (('ERR_FAILED', 'depth on', 'net::', 'Failed to fetch') if o.no_model else ())
+        noise = ('Lit is in dev', 'GPU stall', 'responded with a status of 4') + (('ERR_FAILED', 'depth on', 'net::', 'Failed to fetch', 'Load failed') if o.no_model else ())
         pg.on('console', lambda m: bad.append(f'console {m.type}: {m.text[:300]}') if m.type in ('error', 'warning') and not any(x in m.text for x in noise) else None)
         # WebKit itself reports a room download cancelled by leaving the page; a download the page still needs is logged by the site as an error.
         gone = lambda e: o.webkit and '.glb due to access control checks' in str(e)
@@ -42,10 +42,11 @@ async def main():
         await go('/propose'); await pg.wait_for_selector('.account'); ok('next=/propose' in pg.url, 'a guest is asked to sign in before proposing')
         await enter('owner'); await go('/propose', '.propose')
         await pg.click('text=Send for review'); ok(await pg.locator('.err:not(:empty)').count() >= 8, 'an empty form names every missing detail'); await shot('form-errors')
-        await pg.click('text=Build the first room'); await pg.click('text=Try with sample photos') if not o.server else None
-        if o.server:
-            for k in 'abcd': await pg.set_input_files(f'.slot[style*="grid-area:{k}"] input', f'public/demo/photos/{k}.jpg'); await pg.wait_for_selector('.mark'); await pg.click('.studio footer .btn.ghost')
-            ok(await pg.locator('.slot .pic').count() == 4, 'four photos from disk are in their places')
+        await pg.click('text=Build the first room'); own = o.server or o.heic; await pg.click('text=Try with sample photos') if not own else None
+        if own:
+            lens = []
+            for k in 'abcd': await pg.set_input_files(f'.slot[style*="grid-area:{k}"] input', f'test/fixtures/{k}.heic' if o.heic else f'public/demo/photos/{k}.jpg'); await pg.wait_for_selector('.mark'); lens.append(await pg.inner_text('.lens output')); await pg.click('.studio footer .btn.ghost')
+            ok(await pg.locator('.slot .pic').count() == 4, 'four photos from disk are in their places'); ok(set(lens) == {'14 mm, from the photo'}, f'the lens is read from the files: {set(lens)}')
             # Put every corner where it belongs, by keyboard-free dragging.
             import json; spec = json.load(open('public/demo/photos/photos.json')); await pg.fill('.size input >> nth=0', str(spec['height'])); await pg.keyboard.press('Tab')
             await pg.click('.studio footer .btn:last-child')
@@ -57,7 +58,7 @@ async def main():
                     kb = await pg.locator('.knob').nth(i).bounding_box(); await pg.mouse.move(kb['x'] + kb['width'] / 2, kb['y'] + kb['height'] / 2); await pg.mouse.down()
                     await pg.mouse.move(box['x'] + (x + .26) * sc, box['y'] + (y + .25) * sc * .75, steps=5); await pg.mouse.up()
                 await pg.wait_for_timeout(120); now = await pg.locator('.marker').bounding_box(); still = still and abs(now['y'] - box['y']) + abs(now['x'] - box['x']) < 1; await shot(f'mark-{k}'); await pg.click('.studio footer .btn:last-child')
-        if o.server: ok(still, 'the photo stays in place while its corners are dragged')
+        if own: ok(still, 'the photo stays in place while its corners are dragged')
         await pg.wait_for_selector('.setup .fit'); fits = await pg.locator('.fit').all_inner_texts(); ok(fits.count('Fits') == 4, f'all four walls fit: {fits}')
         await shot('studio'); t = time.time(); await pg.click('text=Build the room'); await pg.wait_for_selector('.studio .result, .studio .note.bad', timeout=100000)
         ok(await pg.locator('.studio .result').count() == 1, f'the room is built ({time.time() - t:.0f} s)')

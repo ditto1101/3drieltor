@@ -2,7 +2,8 @@
 import '../styles/studio.css';
 import { html, render, nothing, t, icon, metres, toast, confirmBox } from '../ui.js';
 import { solvePhoto, solvePanorama, wallProportion } from '../recon/views.js';
-import { openPhoto, focalFrom, lensMm } from './photo.js';
+import { openPhoto } from './photo.js';
+import { focalFrom, lensMm } from './lens.js';
 import { Marker, drawRoom } from './marker.js';
 import { mountStage } from '../walk/stage.js';
 import { DEMO } from '../data/api.js';
@@ -16,7 +17,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
   const S = { screen: 'setup', method: 'photos', height: 2.7, w: null, l: null, photos: {}, pano: null, wall: null, error: '', name, step: null, result: null, start: null, cover: null };
   const box = Object.assign(document.createElement('dialog'), { className: 'studio' });
   box.setAttribute('aria-label', t('Room studio')); document.body.append(box);
-  let marker, worker, stage, finish; const result = new Promise((r) => { finish = r; });
+  let marker, worker, stage, finish, closed = false, opening = 0, late = false; const result = new Promise((r) => { finish = r; });
 
   // ---- measuring ------------------------------------------------------------------------------
   const proportion = (k) => { const p = S.photos[k]; return p && (p.marked || (S.screen === 'mark' && k === S.wall)) ? wallProportion({ corners: p.corners, aspect: p.aspect, focal: p.focal ?? p.exif }) : null; };
@@ -41,23 +42,27 @@ export function openStudio({ name = '', taken = [] } = {}) {
 
   // ---- setup ----------------------------------------------------------------------------------
   async function add(files, at) {
-    S.error = '';
-    const list = [...files].slice(0, S.method === 'pano' ? 1 : 4); let slot = at, first = null;
+    if (S.error) { S.error = ''; draw(); }
+    const method = S.method, list = [...files].slice(0, method === 'pano' ? 1 : 4); let slot = at, first = null;
+    opening += list.length; const slow = setTimeout(() => { late = true; if (!closed) draw(); }, 250); // most photos open sooner than this and need no notice
     for (const f of list) {
       try {
-        const p = await openPhoto(f, S.method === 'pano' ? (small.matches ? 4096 : 6144) : 2800);
-        if (S.method === 'pano') {
+        const p = await openPhoto(f, method === 'pano' ? (small.matches ? 4096 : 6144) : 2800); if (closed) return;
+        if (method === 'pano') {
           if (p.aspect < 1.9 || p.aspect > 2.1) throw new Error(t('A 360° photo is exactly twice as wide as it is tall. This one is not. Use the four-photo way instead.'));
           S.pano = { canvas: p.canvas, corners: [0.14, 0.38, 0.62, 0.86].map((u) => ({ u, top: 0.34, bottom: 0.64 })), marked: false }; first = 'pano';
         } else {
-          if (p.aspect > 1.9) throw new Error(t('This looks like a 360° photo. Switch to “One 360° photo” above.'));
+          if (p.aspect > 1.9 && p.aspect < 2.1) throw new Error(t('This looks like a 360° photo. Switch to “One 360° photo” above.'));
           slot ??= WALLS.find((w) => !S.photos[w]) ?? 'a';
           S.photos[slot] = { canvas: p.canvas, aspect: p.aspect, exif: p.focal, focal: null, corners: START.map((c) => [...c]), marked: false };
           first ??= slot; slot = undefined;
         }
       } catch (e) { S.error = e.message; }
+      opening--; if (opening && late) draw();
     }
-    if (first) mark(first); else draw();
+    clearTimeout(slow); if (closed) return; if (!opening) late = false;
+    // Someone who moved on while a photo was opening is not pulled away from what they are doing.
+    if (first && S.screen === 'setup' && S.method === method) mark(first); else draw();
   }
   async function sample() {
     S.error = '';
@@ -72,7 +77,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
     draw();
   }
   const drop = (at) => ({ over: (e) => { e.preventDefault(); e.currentTarget.classList.add('over'); }, out: (e) => e.currentTarget.classList.remove('over'), drop: (e) => { e.preventDefault(); e.currentTarget.classList.remove('over'); add(e.dataTransfer.files, at); } });
-  const picker = (at, many) => html`<input type="file" accept="image/*" ?multiple=${many} @change=${(e) => { const f = [...e.target.files]; e.target.value = ''; if (f.length) add(f, at); }} />`;
+  const picker = (at, many) => html`<input type="file" accept="image/*,.heic,.heif" ?multiple=${many} @change=${(e) => { const f = [...e.target.files]; e.target.value = ''; if (f.length) add(f, at); }} />`;
   const thumb = (k) => { const p = S.photos[k]; p.thumb ??= (() => { const c = document.createElement('canvas'), s = 480 / p.canvas.width; c.width = 480; c.height = Math.round(p.canvas.height * s); c.getContext('2d').drawImage(p.canvas, 0, 0, c.width, c.height); return c; })(); return p.thumb; };
 
   function slot(k) {
@@ -97,7 +102,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
         <div class="side">
           <h2>${t('Add photos of the room')}</h2>
           <div class="seg-big" role="group" aria-label=${t('Kind of photos')}><button aria-pressed=${S.method === 'photos'} @click=${() => { S.method = 'photos'; S.error = ''; draw(); }}>${icon('photo')}${t('Four photos')}</button><button aria-pressed=${S.method === 'pano'} @click=${() => { S.method = 'pano'; S.error = ''; draw(); }}>${icon('pano')}${t('One 360° photo')}</button></div>
-          ${S.method === 'photos' ? html`<ul class="tips"><li>${t('Stand with your back to the opposite wall, so the whole wall fits in the picture.')}</li><li>${t('Use the wide lens (0.5×) if the corners do not fit.')}</li><li>${t('Turn on the lights and open the curtains.')}</li></ul>`
+          ${S.method === 'photos' ? html`<ul class="tips"><li>${t('Stand with your back to the opposite wall, so the whole wall fits in the picture.')}</li><li>${t('Use the wide lens (0.5×) if the corners do not fit.')}</li><li>${t('Turn on the lights and open the curtains.')}</li><li>${t('HEIC photos from an iPhone work as they are.')}</li></ul>`
           : html`<ul class="tips"><li>${t('Take it from the middle of the room with a 360° camera or a phone app that makes full spheres.')}</li><li>${t('The room is measured from this one photo.')}</li></ul>`}
           <div class="sizes">${size('height', t('Ceiling height'), { height: S.height }, t('The only thing you need to measure'))}${S.method === 'photos' ? html`${size('w', t('Width, walls A and C'), m)}${size('l', t('Length, walls B and D'), m)}` : nothing}</div>
           ${S.error ? html`<p class="note bad" role="alert">${icon('close')}<span>${S.error}</span></p>` : nothing}
@@ -109,8 +114,8 @@ export function openStudio({ name = '', taken = [] } = {}) {
         : html`<div class="pano-slot">${S.pano ? html`<button class="pic" @click=${() => mark('pano')} aria-label=${t('adjust the corners')}>${panoThumb()}</button><p><b class="num">${valid(m) ? `${metres(m.w)} × ${metres(m.l)} × ${metres(m.h)} ${t('m')}` : t('Mark the corners')}</b><button class="btn ghost small" @click=${() => mark('pano')}>${t('Adjust the corners')}</button><label class="btn ghost small">${picker(undefined, false)}${t('Another photo')}</label></p>`
           : html`<label class="slot empty" @dragover=${drop().over} @dragleave=${drop().out} @drop=${drop().drop}>${picker(undefined, false)}${icon('pano')}<b>${t('Choose a 360° photo')}</b><span>${t('or drop it here')}</span></label>`}</div>`}
       </div>
-      <footer>${DEMO ? html`<button class="btn ghost" @click=${sample}>${t('Try with sample photos')}</button>` : nothing}<span class="grow"></span>
-        ${open.length ? html`<button class="btn" @click=${() => mark(open[0])}>${t('Mark wall {w}', { w: open[0].toUpperCase() })}</button>` : html`<button class="btn" ?disabled=${!ready} @click=${build}>${icon('cube')}${t('Build the room')}</button>`}</footer>`;
+      <footer>${late ? html`<p class="opening" role="status">${icon('spin')}${t('Photos being opened: {n}', { n: opening })}</p>` : DEMO ? html`<button class="btn ghost" @click=${sample}>${t('Try with sample photos')}</button>` : nothing}<span class="grow"></span>
+        ${late ? nothing : open.length ? html`<button class="btn" @click=${() => mark(open[0])}>${t('Mark wall {w}', { w: open[0].toUpperCase() })}</button>` : html`<button class="btn" ?disabled=${!ready} @click=${build}>${icon('cube')}${t('Build the room')}</button>`}</footer>`;
   }
   const panoThumb = () => { S.pano.thumb ??= (() => { const c = document.createElement('canvas'); c.width = 1400; c.height = 700; c.getContext('2d').drawImage(S.pano.canvas, 0, 0, 1400, 700); return c; })(); return S.pano.thumb; };
 
@@ -233,7 +238,7 @@ export function openStudio({ name = '', taken = [] } = {}) {
     close(null);
   }
   function close(value) {
-    marker?.destroy(); worker?.terminate(); stage?.destroy(); if (S.coverUrl) URL.revokeObjectURL(S.coverUrl);
+    closed = true; marker?.destroy(); worker?.terminate(); stage?.destroy(); if (S.coverUrl) URL.revokeObjectURL(S.coverUrl);
     box.close(); box.remove(); document.documentElement.style.overflow = ''; finish(value);
   }
   box.addEventListener('cancel', (e) => { e.preventDefault(); ask(); });

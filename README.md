@@ -8,7 +8,7 @@ On GitHub Pages the site is a demo: accounts, homes and approvals work, but they
 
 ## What it does
 
-- **Photos to a room.** Four ordinary photos (one per wall) or one 360° photo. The owner drags points onto the wall corners and types the ceiling height; width and length are measured from the photos.
+- **Photos to a room.** Four ordinary photos (one per wall) or one 360° photo. The owner drags points onto the wall corners and types the ceiling height; width and length are measured from the photos. JPEG, PNG, WebP and HEIC (iPhone, Samsung and others) all work, in every browser.
 - **Walk.** Arrow keys or WASD, drag to look, click the floor or the plan to go there, joystick on phones, view from above. The plan shows your position, where you look and the distance to all four walls.
 - **Moderation.** Every proposed home waits for an administrator, who walks through it and compares it with the original photos. Any later edit goes back to the queue. An owner's phone number is shown only to people who signed in.
 
@@ -33,7 +33,7 @@ npm run admin -- grant you@example.com     # after registering on the site
 
 Data is kept in `server/data` (SQLite and uploaded files): back up that folder. Behind nginx set `TRUST_PROXY=1` and allow request bodies up to 20 MB. To let the GitHub Pages site use your server, set the repository variable `API` to its https address and add the site to `ALLOWED_ORIGINS`.
 
-Browser test of the whole journey (needs Python Playwright): `python3 test/browser/journey.py http://127.0.0.1:5190`, add `--phone`, `--webkit`, `--no-model`, or `--server <admin email> <password>` for a real server.
+Browser test of the whole journey (needs Python Playwright): `python3 test/browser/journey.py http://127.0.0.1:5190`, add `--phone`, `--webkit`, `--heic` (upload iPhone-style files), `--no-model`, or `--server <admin email> <password>` for a real server.
 
 ## How a photo becomes a room
 
@@ -44,6 +44,7 @@ Browser test of the whole journey (needs Python Playwright): `python3 test/brows
 
 ## Good to know
 
+- HEIC photos are opened by the browser itself where it can (Safari); elsewhere a decoder of about 0.5 MB is downloaded the first time one is chosen. The photo is still not sent anywhere for that.
 - Measuring accuracy in simulation: with corners marked within 0.5% of the photo width, half of the rooms are measured within about 1% and nine in ten within 3% (6% when the lens is unknown). It has not been compared with a tape measure in real homes yet.
 - The room is modelled as a box. L-shaped rooms and sloping ceilings come out simplified.
 - What no photo shows is filled with similar colours; the share seen in photos is shown on every home.
@@ -51,4 +52,4 @@ Browser test of the whole journey (needs Python Playwright): `python3 test/brows
 
 ## Credits
 
-Sample rooms are made from panoramas by [Poly Haven](https://polyhaven.com) (CC0). Sample listings are invented. Fonts: Geologica and Golos Text (OFL).
+Sample rooms are made from panoramas by [Poly Haven](https://polyhaven.com) (CC0). Sample listings are invented. Fonts: Geologica and Golos Text (OFL). HEIC decoder: [libheif](https://github.com/strukturag/libheif) and libde265 (LGPL-3.0), from the unmodified package [libheif-js](https://github.com/catdad-experiments/libheif-js), served as separate files.

@@ -1,0 +1,21 @@
+x-combo { display: block; scroll-margin-top: 5.4rem; position: relative; }
+.combo { position: relative;
+  .line { position: relative; display: flex; align-items: center; > .i { position: absolute; left: .95rem; color: var(--sky); pointer-events: none; } input { padding-inline: 2.7rem 2.7rem; text-overflow: ellipsis; } }
+  .wipe, .arrow { position: absolute; right: .35rem; width: 2.3rem; height: 2.3rem; display: grid; place-items: center; background: none; border: 0; border-radius: 8px; color: var(--mist); &.wipe:hover { color: #fff; background: rgb(143 176 255 / .14); } } .arrow { pointer-events: none; color: var(--sky); transition: rotate .25s var(--ease); } &[data-open] .arrow { rotate: 180deg; }
+}
+.drop-list { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% - 1.3rem); min-width: 15rem; max-height: min(21rem, 46svh); overflow: auto; overscroll-behavior: contain; padding: .35rem; border: 1px solid var(--line-up); border-radius: 12px; background: #0c1f52; box-shadow: 0 24px 60px rgb(0 0 0 / .5); animation: drop .22s var(--ease); scrollbar-width: thin; scrollbar-color: var(--line-up) transparent;
+  .group { position: sticky; top: -.35rem; margin: 0 -.35rem; padding: .55rem 1.05rem .35rem; background: #0c1f52; color: var(--sky); font-size: .86rem; font-weight: 600; }
+  [role=option] { display: flex; align-items: center; gap: .7rem; min-height: 2.75rem; padding: .4rem .7rem; border-radius: 8px; cursor: pointer; span { flex: 1; min-width: 0; } small { min-height: 0; } b { font-weight: 550; color: var(--mist); font-size: .9rem; } .i { color: var(--good); } &:hover { background: rgb(143 176 255 / .1); } &.at { background: rgb(143 176 255 / .2); } &[aria-selected=true] span { font-weight: 600; } }
+  .none { padding: .9rem .8rem; color: var(--mist); }
+}
+@keyframes drop { from { opacity: 0; translate: 0 -6px; } }
+
+/* Simple answers side by side: one of them (radio) or several (checkbox). */
+.chips { display: flex; flex-wrap: wrap; gap: .5rem; border: 0; margin: 0; padding: 0; min-width: 0; }
+.chip { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.75rem; padding: .35rem 1rem; border: 1.5px solid var(--line-up); border-radius: 10px; background: rgb(5 14 38 / .4); color: var(--paper); font-size: .98rem; font-weight: 500; line-height: 1.2; cursor: pointer; user-select: none; -webkit-user-select: none; transition: background .2s, color .2s, border-color .2s, transform .2s var(--ease); position: relative;
+  input { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; cursor: pointer; } small { color: var(--mist); font-size: .86rem; font-weight: 450; transition: color .2s; }
+  @media (hover: hover) { &:hover { border-color: var(--sky); background: rgb(143 176 255 / .12); } } &:active { transform: scale(.97); } &:has(:focus-visible) { outline: 2px solid var(--sky); outline-offset: 3px; }
+  &:has(:checked), &[aria-pressed=true], &:has(:checked):hover, &[aria-pressed=true]:hover { background: var(--paper); border-color: var(--paper); color: #0a1a44; font-weight: 600; small { color: #41528a; } }
+  &.square { min-width: 3rem; padding-inline: .5rem; }
+}
+.chips.bad .chip:not(:has(:checked)) { border-color: rgb(255 156 156 / .6); }

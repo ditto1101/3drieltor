@@ -1,6 +1,6 @@
 // Accounts, homes and moderation. The store decides where it all lives: SQLite on the server,
 // IndexedDB in the browser demo.
-import { Problem, checkAccount, checkHome, FILE_TYPES, LIMITS } from './rules.js';
+import { Problem, checkAccount, checkHome, modernHome, FILE_TYPES, LIMITS } from './rules.js';
 
 const DAY = 86400000;
 const hex = (b) => Array.from(new Uint8Array(b), (v) => v.toString(16).padStart(2, '0')).join('');
@@ -24,7 +24,8 @@ const publicUser = (u) => u && { id: u.id, name: u.name, email: u.email, role: u
 // The owner's phone never travels with a home: it is asked for separately, by signed-in people.
 const publicHome = ({ phone, ownerId, reviewedBy, reason, status, ...h }) => h;
 
-export function createService({ store, now = Date.now, rounds = 600000 }) {
+export function createService({ store: kept, now = Date.now, rounds = 600000 }) {
+  const store = { ...kept, home: async (id) => modernHome(await kept.home(id)), homes: async (q) => (await kept.homes(q)).map(modernHome) };
   const signedIn = (user) => { if (!user) throw new Problem(401, 'Sign in to continue.'); return user; };
   const admin = (user) => { if (signedIn(user).role !== 'admin') throw new Problem(403, 'Only administrators can do this.'); return user; };
   const own = async (user, id) => {

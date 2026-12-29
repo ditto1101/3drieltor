@@ -1,8 +1,7 @@
 // Lists every text of the site and checks the dictionaries: node scripts/strings.mjs [--list]
 import { readFile, readdir } from 'node:fs/promises';
-import { CITIES } from '../src/shared/rules.js';
 
-const found = new Set(CITIES), root = new URL('../src/', import.meta.url);
+const found = new Set(), root = new URL('../src/', import.meta.url);
 for (const f of (await readdir(root, { recursive: true })).filter((f) => f.endsWith('.js') && !f.startsWith('i18n/'))) {
   const s = await readFile(new URL(f, root), 'utf8');
   for (const m of s.matchAll(/\bt\(\s*'((?:[^'\\]|\\.)+)'/g)) found.add(m[1].replace(/\\'/g, "'"));
@@ -10,7 +9,7 @@ for (const f of (await readdir(root, { recursive: true })).filter((f) => f.endsW
   for (const m of s.matchAll(/\bt\(\{([^}]+)\}\[/g)) for (const x of m[1].matchAll(/: '([^']+)'/g)) found.add(x[1]);
   if (f.startsWith('scan/')) for (const m of s.matchAll(/new Error\((?:r\.why \|\| )?'([^']+)'/g)) found.add(m[1]);
   // Messages of the shared rules reach the screen through t(error.message).
-  if (f.startsWith('shared/') || f.startsWith('data/')) for (const m of s.matchAll(/(?:new Problem\(\d+, |f\.\w+ (?:\?\?)?= |reason: |rooms: |email: |\?\? )(['`])([A-Z][^'`]{8,})\1/g)) found.add(m[2].replace('${LIMITS.rooms}', '8').replace('${LIMITS.open}', '20'));
+  if (f.startsWith('shared/') || f.startsWith('data/')) for (const m of s.matchAll(/(?:new Problem\(\d+, |f\.\w+ (?:\?\?)?= |reason: |rooms: |email: |\?\? )(['`])([A-Z][^'`]{8,})\1/g)) found.add(m[2].replace('${LIMITS.rooms}', '10').replace('${LIMITS.open}', '20'));
 }
 for (const m of (await readFile(new URL('../server/app.mjs', import.meta.url), 'utf8')).matchAll(/new Problem\(\d+, '([^']+)'/g)) found.add(m[1]);
 for (const n of ['Living room', 'Bedroom', 'Kitchen', 'Children’s room', 'Hall', 'Bathroom']) found.add(n);

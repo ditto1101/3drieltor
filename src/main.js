@@ -9,6 +9,7 @@ export const session = { user: null };
 const routes = [
   [/^\/?$/, () => import('./views/landing.js')],
   [/^\/homes$/, () => import('./views/homes.js')],
+  [/^\/map$/, () => import('./views/map.js')],
   [/^\/home\/(\w+)$/, () => import('./views/home.js')],
   [/^\/sign-in$/, () => import('./views/account.js')],
   [/^\/propose(?:\/(\w+))?$/, () => import('./views/propose.js')],
@@ -29,14 +30,24 @@ function header() {
     <a class="logo" href="#/" aria-label="3drieltor">
       <svg viewBox="0 0 34 30" aria-hidden="true"><path d="M2 27L17 18L32 27M17 18V2" /><circle cx="17" cy="26" r="2.600" /></svg><span>3drieltor</span></a>
     <nav id="nav" aria-label=${t('Main')}>
-      ${link('/homes', t('Homes'))}${link('/propose', t('Propose a home'))}
+      ${link('/homes', t('Homes'))}${link('/map', t('On the map'))}${link('/propose', t('Propose a home'))}
       ${u ? link('/mine', t('My homes')) : nothing}${u?.role === 'admin' ? link('/desk', t('Review desk')) : nothing}
       <span class="sep"></span>
       <label class="lang"><span class="sr">${t('Language')}</span><select @change=${(e) => setLanguage(e.target.value)}>${Object.entries(LANGS).map(([k, v]) => html`<option value=${k} ?selected=${k === lang}>${v}</option>`)}</select></label>
       ${u ? html`<span class="who">${u.name}</span><button class="link" @click=${signOut}>${t('Sign out')}</button>` : html`<a class="btn small" href="#/sign-in">${t('Sign in')}</a>`}
     </nav>
     <button class="burger" aria-label=${t('Menu')} aria-expanded="false" aria-controls="nav" @click=${(e) => { const open = top.classList.toggle('open'); e.currentTarget.setAttribute('aria-expanded', open); }}>${icon('menu')}</button>`, top);
+  foldMenu();
 }
+// The menu folds when its words no longer fit: that depends on the language and on who is signed in.
+function foldMenu() {
+  const nav = top.querySelector('#nav'); if (!nav) return; // not drawn yet
+  top.classList.add('still'); top.classList.remove('folded'); // measured without the fade, or the menu would flash
+  const room = top.clientWidth - 2 * parseFloat(getComputedStyle(top).paddingLeft);
+  top.classList.toggle('folded', innerWidth <= 720 || top.querySelector('.logo').offsetWidth + 40 + nav.offsetWidth > room);
+  void nav.offsetWidth; top.classList.remove('still');
+}
+addEventListener('resize', foldMenu); document.fonts?.ready.then(foldMenu);
 
 async function signOut() {
   await api.signOut(); await setUser(null);

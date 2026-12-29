@@ -41,7 +41,7 @@ main:focus { outline: none; }
   svg { width: 1.9rem; overflow: visible; } path { fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; } circle { fill: var(--you); transition: transform .5s var(--ease); }
   &:hover circle { transform: translate(5px, -3px); }
 }
-#nav { display: flex; align-items: center; gap: 1.5rem; font-size: .98rem;
+#nav { display: flex; flex: none; align-items: center; gap: 1.5rem; font-size: .98rem; white-space: nowrap;
   a:not(.btn), .link { text-decoration: none; color: var(--mist); background: none; border: 0; padding: .4rem 0; transition: color .2s; position: relative; &:hover, &[aria-current] { color: #fff; } }
   a:not(.btn)::after { content: ''; position: absolute; left: 0; right: 0; bottom: .1rem; height: 1.5px; background: currentColor; transform: scaleX(0); transform-origin: left; transition: transform .35s var(--ease); }
   a:not(.btn):hover::after, a[aria-current]::after { transform: none; }
@@ -49,7 +49,9 @@ main:focus { outline: none; }
   select { background: none; border: 0; color: var(--mist); padding: .4rem 0; cursor: pointer; option { background: var(--navy); } }
 }
 .burger { display: none; background: none; border: 0; padding: .5rem; margin: -.5rem; font-size: 1.2rem; }
-@media (max-width: 860px) {
+/* Set by main.js when the words no longer fit in one line. */
+.still #nav { transition: none !important; }
+.folded {
   .burger { display: block; }
   #nav { position: absolute; inset: 100% 0 auto; flex-direction: column; align-items: stretch; gap: .2rem; padding: .5rem var(--gut) 1.4rem; background: rgb(5 14 38 / .97); visibility: hidden; opacity: 0; translate: 0 -8px; transition: .25s; .open & { visibility: visible; opacity: 1; translate: 0; }
     a:not(.btn), .link { font-size: 1.25rem; padding: .7rem 0; text-align: left; } a:not(.btn)::after { display: none; } .sep { display: none; } .btn { align-self: flex-start; margin-top: .6rem; } }

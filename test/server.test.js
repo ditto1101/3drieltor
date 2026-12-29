@@ -32,7 +32,7 @@ const upload = async (token, raw, type) => (await call('POST', '/api/files', { t
 const review = async (id, token, body) => call('POST', `/api/homes/${id}/review`, { token, body: { seen: store.home(id).updatedAt, ...body } });
 const homeFor = async (token, extra) => ({
   title: 'Sunny flat near the park', city: 'Tashkent', district: 'Yunusabad', about: 'Two bright rooms, quiet yard, metro in five minutes.', phone: '+998 90 123 45 67',
-  price: 450, bedrooms: 2, area: 64, floor: 3, floors: 9, furnished: true, pets: false, cover: await upload(token, jpeg(), 'image/jpeg'),
+  price: 450, kind: 'flat', roomCount: 3, amenities: ['wifi'], near: 'Next to the park', at: [41.36, 69.29], area: 64, floor: 3, floors: 9, furnished: true, pets: false, cover: await upload(token, jpeg(), 'image/jpeg'),
   rooms: [{ name: 'Living room', model: await upload(token, glb(), 'model/gltf-binary'), dims: { w: 4, l: 5, h: 2.7 }, coverage: 0.9, method: 'photos', photos: await Promise.all([1, 2, 3, 4].map(() => upload(token, jpeg(), 'image/jpeg'))), start: { x: 1, z: 1, yaw: 0 } }], ...extra,
 });
 

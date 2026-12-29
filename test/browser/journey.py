@@ -41,7 +41,7 @@ async def main():
 
         await go('/propose'); await pg.wait_for_selector('.account'); ok('next=/propose' in pg.url, 'a guest is asked to sign in before proposing')
         await enter('owner'); await go('/propose', '.propose')
-        await pg.click('text=Send for review'); ok(await pg.locator('.err:not(:empty)').count() >= 8, 'an empty form names every missing detail'); await shot('form-errors')
+        await pg.click('button.btn:has-text("Send"):visible'); ok(await pg.locator('.err:not(:empty)').count() >= 8, 'an empty form names every missing detail'); ok(await pg.evaluate("document.activeElement.matches('[name=city] input')"), 'and leads to the first of them'); await shot('form-errors')
         await pg.click('text=Build the first room'); own = o.server or o.heic; await pg.click('text=Try with sample photos') if not own else None
         if own:
             # One by one, the way people do it: every new photo starts the search again, the last one counts.
@@ -88,8 +88,17 @@ async def main():
         await pg.wait_for_selector('.shot img'); await shot('result'); await pg.click('text=Keep this room'); ok(await pg.locator('.field.bad [name=room]').count() == 1, 'a room needs a name')
         await pg.fill('[name=room]', 'Living room'); await pg.click('text=Keep this room'); await pg.wait_for_selector('.room-cards li .pic img'); await pg.wait_for_selector('.add button:not([disabled])')
         await pg.reload(); await pg.wait_for_selector('.room-cards li .pic img'); ok(True, 'the draft survives a reload')
-        for k, v in dict(title=title, district='Test quarter', price='410', area='54', bedrooms='2', floor='3', floors='5', about='Two rooms, a kitchen and a balcony. Close to the metro and the park.', phone='+998 90 123 45 67').items(): await pg.fill(f'[name={k}]', v)
-        await pg.select_option('[name=city]', 'Tashkent'); await shot('form'); await pg.click('text=Send for review'); await pg.wait_for_selector(f'.home-rows li:has-text("{title}")')
+        # The place: only what is on the lists, typed in any script, or chosen; then a point on the map.
+        city, part = pg.locator('[name=city] input'), pg.locator('[name=district] input'); await city.click(); ok(await pg.locator('[name=city] [role=option]').count() == 120, 'all 120 cities are on the list')
+        await pg.keyboard.type('Atlantis'); await pg.keyboard.press('Tab'); ok(await city.input_value() == '', 'a city that does not exist cannot be entered')
+        await city.click(); await pg.keyboard.type('Тошкент'); await pg.keyboard.press('Enter'); ok(await city.input_value() == 'Tashkent', 'a city is found in another script'); await part.click(); ok(await pg.locator('[name=district] [role=option]').count() == 12, 'Tashkent has its 12 districts')
+        await pg.keyboard.type('yunusobot'); await pg.keyboard.press('Enter'); ok(await part.input_value() == 'Yunusabad', 'a slip of the finger does not matter')
+        await pg.wait_for_selector('.point-map[data-ready]', timeout=30000); mp = pg.locator('.point-map'); await mp.scroll_into_view_if_needed(); await pg.wait_for_timeout(1700); bx = await mp.bounding_box(); await pg.mouse.click(bx['x'] + bx['width'] / 2, bx['y'] + bx['height'] / 2); await pg.wait_for_selector('text=The point is on the map'); ok(await pg.locator('.point-box .note').count() == 0, 'the point lies in the chosen district')
+        ok(await pg.locator('[name=roomCount]').evaluate_all('(l) => l.map((e) => +e.value).join()') == '2,3,4,5,6,7,8,9,10', 'rooms go from 2 to 10'); await pg.locator('.chip:has([name=roomCount][value="3"])').click(); await pg.locator('.chip:has-text("Air conditioner")').click()
+        for k, v in dict(price='410', area='54', floor='3', floors='5', about='Two rooms, a kitchen and a balcony. Close to the metro and the park.').items(): await pg.fill(f'[name={k}]', v)
+        await pg.click('.idea'); ok(await pg.input_value('[name=title]') == '3-room flat, Yunusabad, Tashkent, 54 m²', 'a title is suggested from the details'); await pg.fill('[name=title]', title)
+        await pg.fill('[name=phone]', '901234567'); await pg.locator('[name=about]').focus(); ok(await pg.input_value('[name=phone]') == '+998 90 123 45 67', 'the phone number is tidied up'); ok(await pg.locator('.done').count() == 5, 'every part of the page is ready')
+        await shot('form'); await pg.click('button.btn:has-text("Send"):visible'); await pg.wait_for_selector(f'.home-rows li:has-text("{title}")')
         row = pg.locator(f'.home-rows li:has-text("{title}")'); ok('Waiting for review' in await row.inner_text(), 'the owner sees it waiting'); await shot('mine')
         link = (await row.locator('a:has-text("View")').get_attribute('href'))[1:]
         await leave(); await go('/homes', '.page.homes .card, .page.homes .blank'); await pg.wait_for_selector('.hero', state='detached'); ok(await pg.locator(f'text={title}').count() == 0, 'visitors do not see it before approval')
@@ -100,10 +109,16 @@ async def main():
         await pg.click('text=Send back with a reason'); await pg.click('.verdict .btn.danger'); await pg.wait_for_selector('.verdict .err:not(:empty)'); ok(True, 'sending back needs a reason')
         await pg.fill('[name=reason]', 'Please add the name of the metro station.'); await pg.click('.verdict .btn.danger'); await pg.wait_for_selector('text=Sent back to the owner.'); await leave()
         await enter('owner'); await go('/mine', '.home-rows'); ok('metro station' in await row.inner_text(), 'the owner reads the reason')
-        await row.locator('text=Edit').click(); await pg.wait_for_selector('.propose'); await pg.fill('[name=about]', 'Two rooms, a kitchen and a balcony. Three minutes from Chilanzar metro station.'); await pg.click('text=Save and send for review'); await pg.wait_for_selector('.home-rows'); await leave()
+        await row.locator('text=Edit').click(); await pg.wait_for_selector('.propose'); await pg.fill('[name=about]', 'Two rooms, a kitchen and a balcony. Three minutes from Chilanzar metro station.'); await pg.click('button.btn:has-text("Send"):visible'); await pg.wait_for_selector('.home-rows'); await leave()
         await enter('admin'); await go('/desk', '.desk'); await pg.click(f'.queue button:has-text("{title}")'); await pg.click('.verdict .btn:has-text("Approve")'); await pg.wait_for_selector('text=Approved. The home is on the site.'); await leave()
 
         await go('/homes', '.page.homes .card'); await pg.wait_for_selector('.hero', state='detached'); ok(await pg.locator(f'.page.homes .card:has-text("{title}")').count() == 1, 'after approval everyone sees it'); await shot('homes')
+        # Filters narrow the list, are kept in the address and go with you to the map.
+        if o.phone: ok(await pg.evaluate("(() => { dispatchEvent(new Event('resize')); return getComputedStyle(document.querySelector('#nav')).visibility + getComputedStyle(document.querySelector('#nav')).opacity })()") == 'hidden0', 'the folded menu does not flash')
+        cards = pg.locator('.page.homes .card'); every = await cards.count(); await pg.click('.filters .all'); sheet = pg.locator('dialog.sheet'); await sheet.locator('.chip:text-is("3")').click(); await sheet.locator('.chip:has-text("Air conditioner")').click(); await sheet.locator('input').nth(1).fill('450'); ok(await cards.count() == 1, f'filters narrow {every} homes to 1'); await shot('filters')
+        await sheet.locator('footer .btn:last-child').click(); ok(await pg.locator('.found .tag').count() == 3, 'every filter in use is shown'); ok('rooms=3' in pg.url and 'max=450' in pg.url and 'has=air' in pg.url, 'and is in the address')
+        await pg.click('.ways a:has-text("Map")'); await pg.wait_for_selector('.map[data-ready]', timeout=30000); await pg.wait_for_selector('.pin'); await pg.wait_for_timeout(1500); ok(await pg.locator('.pin').all_inner_texts() == ['$410'], 'the map shows the same homes'); pin = pg.locator('.pin'); a0 = await pin.bounding_box(); await pin.hover(); await pg.wait_for_timeout(400); a1 = await pin.bounding_box(); ok(abs(a1['x'] + a1['width'] / 2 - a0['x'] - a0['width'] / 2) < 2, 'a tag stays in its place under the pointer')
+        await pin.click(); await pg.wait_for_selector('.picked'); ok(title in await pg.inner_text('.picked'), 'a tag opens its home'); await shot('map'); await pg.click('.found .tag >> nth=0'); ok(await pg.locator('.found .tag').count() == 2, 'a filter can be taken off'); await go('/homes', '.page.homes .card')
         await pg.click(f'.card:has-text("{title}")'); await pg.wait_for_selector('.stage-3d .poster.gone, .stage-3d .poster[hidden]', state='attached'); await pg.wait_for_timeout(2600)
         dark = await pg.evaluate('''() => { let n = 0, d = 0; for (const c of document.querySelectorAll('.plan canvas, canvas.plan')) { const p = c.getContext('2d')?.getImageData(0, 0, c.width, c.height).data ?? []; for (let i = 0; i < p.length; i += 4) if (p[i + 3] > 250) { n++; d += Math.max(p[i], p[i + 1], p[i + 2]) < 14; } } return n > 500 ? d / n : 1; }''')
         ok(dark < .03, f'no part of the floor is black ({dark * 100:.0f}%)')

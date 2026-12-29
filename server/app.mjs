@@ -8,7 +8,7 @@ import { createService } from '../src/shared/service.js';
 import { Problem, LIMITS, isFileId } from '../src/shared/rules.js';
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.png': 'image/png', '.woff2': 'font/woff2', '.glb': 'model/gltf-binary', '.wasm': 'application/wasm', '.mjs': 'text/javascript', '.ico': 'image/x-icon', '.txt': 'text/plain' };
-const CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' blob: data: https://huggingface.co https://*.huggingface.co https://*.hf.co https://cdn.jsdelivr.net; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' blob: data: https://huggingface.co https://*.huggingface.co https://*.hf.co https://cdn.jsdelivr.net https://tiles.openfreemap.org; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 export function createApp({ store, site, origins = [], trustProxy = false, rounds, signUpsPerHour = 10 }) {
   const service = createService({ store, rounds });

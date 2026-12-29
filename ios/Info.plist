@@ -8,6 +8,7 @@
 	<key>LSRequiresIPhoneOS</key><true/>
 	<key>ITSAppUsesNonExemptEncryption</key><false/>
 	<key>NSCameraUsageDescription</key><string>Xonani skanerlash va suratga olish uchun. To scan rooms and take photos of them.</string>
+	<key>NSLocationWhenInUseUsageDescription</key><string>Xaritada turgan joyingizni koʻrsatish va uyning joyini belgilash uchun. To show where you are on the map and to mark where the home is.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key><string>Rasmni saqlash uchun. To save a picture.</string>
 	<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 	<key>UILaunchScreen</key><dict><key>UIColorName</key><string>Night</string></dict>

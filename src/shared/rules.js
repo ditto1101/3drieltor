@@ -1,8 +1,12 @@
 import { soundOutline } from '../recon/room.js';
+import { cityOf, districtsOf, districtOf, exact, wordsFor, kmBetween } from './places.js';
 
 // What a valid account and a valid home look like. Used by the forms and again by the server.
-export const CITIES = ['Tashkent', 'Samarkand', 'Bukhara', 'Namangan', 'Andijan', 'Fergana', 'Khiva', 'Nukus'];
-export const LIMITS = { photos: 24 * 1024 * 1024, file: 20 * 1024 * 1024, perUser: 400 * 1024 * 1024, rooms: 8, open: 20, shots: 10 };
+export const LIMITS = { photos: 24 * 1024 * 1024, file: 20 * 1024 * 1024, perUser: 400 * 1024 * 1024, rooms: 10, open: 20, shots: 10 };
+export const ROOM_COUNTS = [2, 3, 4, 5, 6, 7, 8, 9, 10];
+export const KINDS = ['flat', 'house'];
+export const AMENITIES = ['wifi', 'air', 'heating', 'washer', 'fridge', 'balcony', 'lift', 'parking'];
+export const FAR = 60; // km a home may be from the middle of its city
 export const FILE_TYPES = ['image/jpeg', 'image/webp', 'model/gltf-binary'];
 
 export class Problem extends Error {
@@ -25,23 +29,44 @@ export function checkAccount({ name, email, password }) {
   return value;
 }
 
+// Homes saved before the lists of cities, districts and rooms: brings them to today's form.
+export function modernHome(h) {
+  if (!h || (h.roomCount != null && h.kind)) return h;
+  const { bedrooms, ...rest } = h, old = text(h.district), list = districtsOf(h.city);
+  const known = list.length ? districtOf(h.city, old) ?? exact(list.map((d) => ({ ...d, find: wordsFor(d) })), old.replace(/\s+(district|tumani|район)$/i, '')) : null;
+  return {
+    ...rest, kind: h.kind ?? 'flat', amenities: h.amenities ?? [], at: h.at ?? null, district: known?.key ?? '', near: h.near ?? (known ? '' : old),
+    roomCount: h.roomCount ?? (bedrooms === '' || bedrooms == null ? '' : Math.min(10, Math.max(2, Number(bedrooms) + 1))), // the living room was not counted before
+  };
+}
+
 export function checkHome(input) {
   const f = {}, i = input ?? {};
   const v = {
-    title: text(i.title), city: text(i.city), district: text(i.district), about: long(i.about), phone: text(i.phone),
-    price: whole(i.price), bedrooms: whole(i.bedrooms), area: whole(i.area), floor: whole(i.floor), floors: whole(i.floors),
-    furnished: !!i.furnished, pets: !!i.pets, cover: i.cover ?? null, coverDepth: i.coverDepth ?? null, rooms: [],
+    title: text(i.title), city: text(i.city), district: text(i.district), near: text(i.near), at: null, about: long(i.about), phone: text(i.phone),
+    kind: text(i.kind), price: whole(i.price), roomCount: whole(i.roomCount), area: whole(i.area), floor: whole(i.floor), floors: whole(i.floors),
+    furnished: !!i.furnished, pets: !!i.pets, amenities: AMENITIES.filter((k) => Array.isArray(i.amenities) && i.amenities.includes(k)), cover: i.cover ?? null, coverDepth: i.coverDepth ?? null, rooms: [],
   };
   if (v.title.length < 8 || v.title.length > 80) f.title = 'Give the home a title, 8 to 80 characters.';
-  if (!CITIES.includes(v.city)) f.city = 'Choose a city.';
-  if (v.district.length < 2 || v.district.length > 60) f.district = 'Enter the district or neighbourhood.';
+  const city = cityOf(v.city);
+  if (!city) f.city = 'Choose a city from the list.';
+  if (!districtsOf(v.city).length) v.district = ''; else if (!districtOf(v.city, v.district)) f.district = 'Choose a district from the list.';
+  if (v.near.length > 80) f.near = 'Keep it under 80 characters.';
+  if (i.at != null) {
+    const [lat, lon] = Array.isArray(i.at) ? i.at : [];
+    if (!within(lat, 36, 46.5) || !within(lon, 55, 74) || (city && kmBetween(city, { lat, lon }) > FAR)) f.at = 'The point is too far from the city. Put it where the home is.';
+    else v.at = [Math.round(lat * 1e5) / 1e5, Math.round(lon * 1e5) / 1e5];
+  }
+  if (!KINDS.includes(v.kind)) f.kind = 'Choose a flat or a house.';
   if (v.about.length < 30 || v.about.length > 2000) f.about = 'Describe the home in 30 to 2000 characters.';
   if (!/^\+?[\d\s()-]{7,20}$/.test(v.phone) || v.phone.replace(/\D/g, '').length < 7) f.phone = 'Enter a phone number, for example +998 90 123 45 67.';
   if (!within(v.price, 10, 100000)) f.price = 'Enter the monthly rent in US dollars.';
-  if (!within(v.bedrooms, 0, 20)) f.bedrooms = 'Enter a number from 0 to 20.';
+  if (!ROOM_COUNTS.includes(v.roomCount)) f.roomCount = 'Choose how many rooms, from 2 to 10.';
   if (!within(v.area, 8, 5000)) f.area = 'Enter the area in square metres, 8 or more.';
-  if (!within(v.floor, -1, 200)) f.floor = 'Enter the floor.';
-  if (!within(v.floors, 1, 200) || v.floors < v.floor) f.floors = 'The building cannot have fewer floors than the home is on.';
+  if (v.kind === 'house') { v.floor = null; if (!within(v.floors, 1, 10)) f.floors = 'Enter how many floors the house has, 1 to 10.'; } else {
+    if (!within(v.floor, -1, 200) || v.floor === 0) f.floor = 'Enter the floor.';
+    if (!within(v.floors, 1, 200)) f.floors = 'Enter how many floors the building has.'; else if (v.floors < v.floor) f.floors = 'The building cannot have fewer floors than the home is on.';
+  }
   const rooms = Array.isArray(i.rooms) ? i.rooms : [];
   if (!rooms.length) f.rooms = 'Add at least one 3D room.';
   if (rooms.length > LIMITS.rooms) f.rooms = `Add up to ${LIMITS.rooms} rooms.`;

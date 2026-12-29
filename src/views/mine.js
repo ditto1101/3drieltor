@@ -1,5 +1,5 @@
 import '../styles/propose.css';
-import { html, render, nothing, t, src, status, money, confirmBox, toast, icon } from '../ui.js';
+import { html, render, nothing, t, src, status, money, place, confirmBox, toast, icon } from '../ui.js';
 import { api, DEMO } from '../data/api.js';
 
 export async function mount(root, { session }) {
@@ -12,7 +12,7 @@ export async function mount(root, { session }) {
   function draw() {
     render(html`<div class="page"><div class="page-head"><h1>${t('My homes')}</h1><a class="btn" href="#/propose">${icon('plus')}${t('Propose a home')}</a></div>
       ${list.length ? html`<ul class="home-rows">${list.map((h) => html`<li><a class="pic" href="#/home/${h.id}" tabindex="-1" aria-hidden="true"><img src=${src(h.cover)} alt="" /></a>
-        <div class="txt">${status(h.status)}<h2>${h.title}</h2><p class="muted num">${h.district}, ${t(h.city)}. ${money(h.price)} ${t('a month')}</p>${h.reason ? html`<p class="why">${t('The administrator asked for changes:')} ${h.reason}</p>` : nothing}</div>
+        <div class="txt">${status(h.status)}<h2>${h.title}</h2><p class="muted num">${place(h)}. ${money(h.price)} ${t('a month')}</p>${h.reason ? html`<p class="why">${t('The administrator asked for changes:')} ${h.reason}</p>` : nothing}</div>
         <div class="acts"><a class="btn ghost small" href="#/home/${h.id}">${t('View')}</a><a class="btn ghost small" href="#/propose/${h.id}">${t('Edit')}</a>
           ${h.status === 'approved' ? html`<button class="btn ghost small" @click=${() => act(() => api.hide(h.id, true), t('The home is off the site.'))}>${t('Take off the site')}</button>` : nothing}
           ${h.status === 'hidden' ? html`<button class="btn ghost small" @click=${() => act(() => api.hide(h.id, false), t('The home is on the site again.'))}>${t('Put back')}</button>` : nothing}

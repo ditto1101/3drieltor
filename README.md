@@ -11,6 +11,8 @@ On GitHub Pages the site is a demo: accounts, homes and approvals work, but they
 - **Photos to a room.** Four ordinary photos, one per wall, are required; up to six more from the corners and the middle make the room better. Or one 360° photo. The site finds the wall corners itself and puts each photo on its wall; the owner checks them, drags a point where needed, and types the ceiling height. Width and length are measured from the photos. On a 360° photo the owner marks the corners. JPEG, PNG, WebP and HEIC (iPhone, Samsung and others) all work, in every browser.
 - **Rooms of any floor plan.** Columns, niches, bays, L-shapes and cut-off corners are found in the photos and shown as lines over them. The owner can slide walls and corners, add a column or a niche, or go back to a plain rectangle.
 - **Walk.** Arrow keys or WASD, drag to look, click the floor or the plan to go there, joystick on phones, view from above. The plan shows your position, where you look and the distance to all four walls.
+- **Places from a list.** Owners choose one of the 120 cities of Uzbekistan, and in Tashkent one of its 12 districts, by typing (Latin or Cyrillic, old names and slips are understood) or from the list; nothing else can be entered. A point on the map is optional and is checked against the district.
+- **Filters and the map.** City, districts, rent, rooms (2 to 10), area, flat or house, floor, comforts. They are kept in the address, so a search can be shared, and work the same in the list and on the map (`#/map`), where every home is a price tag and buildings rise in 3D when you come close.
 - **Moderation.** Every proposed home waits for an administrator, who walks through it and compares it with the original photos. Any later edit goes back to the queue. An owner's phone number is shown only to people who signed in.
 
 ## The iPhone app
@@ -42,7 +44,7 @@ npm run admin -- grant you@example.com     # after registering on the site
 
 Data is kept in `server/data` (SQLite and uploaded files): back up that folder. Behind nginx set `TRUST_PROXY=1` and allow request bodies up to 20 MB. To let the GitHub Pages site use your server, set the repository variable `API` to its https address and add the site to `ALLOWED_ORIGINS`.
 
-Browser test of the whole journey (needs Python Playwright): `python3 test/browser/journey.py http://127.0.0.1:5190`, add `--phone`, `--webkit`, `--heic` (upload iPhone-style files), `--no-model`, or `--server <admin email> <password>` for a real server.
+Browser test of the whole journey (needs Python Playwright): `python3 test/browser/journey.py http://127.0.0.1:5190`, add `--phone`, `--webkit`, `--heic` (upload iPhone-style files), `--no-model`, or `--server <admin email> <password>` for a real server. `test/browser/places.py <url>` checks the place fields and the map in unusual situations (no tiles, no location, a broken address).
 
 ## How a photo becomes a room
 
@@ -60,9 +62,10 @@ Browser test of the whole journey (needs Python Playwright): `python3 test/brows
 - Walls are upright and the ceiling is flat: sloping ceilings and stairs come out simplified. Steps in a wall smaller than about 20 cm are not looked for, and the slant of a bay is sometimes missed; both can be set by hand.
 - At the small picture size used on phones the corners of a difficult room are now and then off and have to be dragged.
 - Furniture is seen only from where the photos were taken. From those spots a room looks like the photos; in between, things close to you can look bent or cut off. More photos of an emptier room look better.
+- The map needs the internet: its tiles come from OpenFreeMap, which therefore sees which part of the map a visitor looks at. Without it the list and the proposal form still work. A point an owner puts on the map is visible to everyone; without one the home stands in the middle of its district or city and is marked as approximate.
 - What no photo shows is filled with similar colours; the share seen in photos is shown on every home.
 - The depth model (105 MB for photos, about 50 MB for a 360° photo) is downloaded once from Hugging Face and kept by the browser. If it cannot run, the owner marks the corners by hand, the room is built without separate furniture and the owner is told so. The scan needs about 1 GB of memory; a phone that runs out of it marks by hand on the next try.
 
 ## Credits
 
-Sample rooms are made from panoramas by [Poly Haven](https://polyhaven.com) (CC0). Sample listings are invented. Fonts: Geologica and Golos Text (OFL). HEIC decoder: [libheif](https://github.com/strukturag/libheif) and libde265 (LGPL-3.0), from the unmodified package [libheif-js](https://github.com/catdad-experiments/libheif-js), served as separate files.
+Sample rooms are made from panoramas by [Poly Haven](https://polyhaven.com) (CC0). Sample listings and their places are invented. Map: [OpenFreeMap](https://openfreemap.org), © [OpenMapTiles](https://openmaptiles.org), data from [OpenStreetMap](https://www.openstreetmap.org/copyright), drawn by [MapLibre GL JS](https://maplibre.org) (BSD-3-Clause). The places and district borders in `src/shared/places.js` and `borders.js` are taken from OpenStreetMap (ODbL) and checked against the lists of cities in Wikipedia and Wikidata. Fonts: Geologica and Golos Text (OFL). HEIC decoder: [libheif](https://github.com/strukturag/libheif) and libde265 (LGPL-3.0), from the unmodified package [libheif-js](https://github.com/catdad-experiments/libheif-js), served as separate files.

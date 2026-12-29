@@ -1,5 +1,5 @@
 import '../styles/desk.css';
-import { html, render, nothing, t, src, status, money, metres, date, toast, field, fileUrl } from '../ui.js';
+import { html, render, nothing, t, src, status, money, place, kindName, amenityName, roomsText, floorText, metres, date, toast, field, fileUrl } from '../ui.js';
 import { api } from '../data/api.js';
 import { mountStage } from '../walk/stage.js';
 
@@ -26,7 +26,8 @@ export async function mount(root, { session }) {
           <ul>${l.map((x) => html`<li><button aria-current=${x.id === id} @click=${() => pick(x)}><img src=${src(x.cover)} alt="" /><span><b>${x.title}</b><small>${tab === 'pending' ? `${x.ownerName}, ${date(x.updatedAt)}` : status(x.status)}</small></span></button></li>`)}</ul>
           ${l.length ? nothing : html`<p class="muted">${t('Nothing is waiting for you.')}</p>`}</div>
         ${h ? html`<div class="case"><div class="host"></div>
-          <div class="facts"><h2>${h.title}</h2><p class="muted num">${h.district}, ${t(h.city)}. ${money(h.price)} ${t('a month')}, ${h.area} ${t('m²')}, ${t('floor {a} of {b}', { a: h.floor, b: h.floors })}. ${h.furnished ? t('Furnished') : t('Unfurnished')}. ${t('Owner')}: ${h.ownerName}, ${h.phone}</p>
+          <div class="facts"><h2>${h.title}</h2><p class="muted num">${place(h)}${h.near && h.district ? `, ${h.near}` : ''}. ${money(h.price)} ${t('a month')}. ${kindName(h.kind)}, ${roomsText(h.roomCount)}, ${h.area} ${t('m²')}, ${floorText(h)}. ${h.furnished ? t('Furnished') : t('Unfurnished')}${h.pets ? `, ${t('Pets allowed')}` : ''}${h.amenities.length ? `. ${t('What the home has')}: ${h.amenities.map(amenityName).join(', ')}` : ''}. ${t('Owner')}: ${h.ownerName}, ${h.phone}</p>
+            <p><a href="#/map?home=${h.id}">${h.at ? t('See the point on the map') : t('The owner did not put a point on the map')}</a></p>
             ${h.about.split('\n\n').map((p) => html`<p>${p}</p>`)}
             <ul class="checks-list num">${h.rooms.map((r) => html`<li><b>${r.name}</b> ${metres(r.dims.w)} × ${metres(r.dims.l)} × ${metres(r.dims.h)} ${t('m')}, ${t('{n}% seen in photos', { n: Math.round(r.coverage * 100) })}${r.photos.length ? html`<span class="orig">${r.photos.map((p, i) => html`<a href="#/desk" @click=${(e) => photos(e, p)} aria-label=${t('Original photo {n}', { n: i + 1 })}><img src=${src(p)} alt="" loading="lazy" /></a>`)}</span>` : nothing}</li>`)}</ul></div>
           <div class="verdict">${asking ? html`${field({ label: t('What should the owner change?'), name: 'reason', value: reason, error, rows: 3, maxlength: 500 })}<div class="row"><button class="btn danger" ?disabled=${busy} @click=${() => decide(false)}>${t('Send back')}</button><button class="btn ghost" @click=${() => { asking = false; draw(); }}>${t('Cancel')}</button></div>`

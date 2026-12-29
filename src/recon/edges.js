@@ -35,14 +35,17 @@ export function edgePixels({ w, h, data }, limit = 9000) {
 }
 
 // How many edges run along one of the room's directions when the camera is turned like this.
-function agreement(edges, focal, yaw, pitch, roll, sigma, step) {
-  const { f, r, u } = basis(yaw, pitch, roll), axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((_, i) => [r[i] * focal, -u[i] * focal, f[i]]), k = 0.5 / sigma ** 2; let sum = 0;
-  for (let i = 0; i < edges.length; i += step) {
-    const [x, y, dx, dy] = edges[i]; let best = 1;
-    for (const [a, b, c] of axes) { const tx = a - c * x, ty = b - c * y, s = (tx * dy - ty * dx) ** 2 / (tx * tx + ty * ty + 1e-12); if (s < best) best = s; }
-    sum += exp(-best * k);
+// `flat`: the edges as plain numbers, four each. This runs millions of times, so everything is written out.
+function agreement(flat, focal, yaw, pitch, roll, sigma, step) {
+  const { f, r, u } = basis(yaw, pitch, roll), k = 0.5 / sigma ** 2, [a0, a1, a2] = r.map((v) => v * focal), [b0, b1, b2] = u.map((v) => -v * focal), [c0, c1, c2] = f; let sum = 0;
+  for (let i = 0; i < flat.length; i += 4 * step) {
+    const x = flat[i], y = flat[i + 1], dx = flat[i + 2], dy = flat[i + 3]; let best = 1;
+    let tx = a0 - c0 * x, ty = b0 - c0 * y, q = tx * dy - ty * dx, s = (q * q) / (tx * tx + ty * ty + 1e-12); if (s < best) best = s;
+    tx = a1 - c1 * x; ty = b1 - c1 * y; q = tx * dy - ty * dx; s = (q * q) / (tx * tx + ty * ty + 1e-12); if (s < best) best = s;
+    tx = a2 - c2 * x; ty = b2 - c2 * y; q = tx * dy - ty * dx; s = (q * q) / (tx * tx + ty * ty + 1e-12); if (s < best) best = s;
+    if ((s = best * k) < 40) sum += exp(-s);
   }
-  return (sum * step) / edges.length;
+  return (sum * step * 4) / flat.length;
 }
 
 /**
@@ -52,17 +55,19 @@ function agreement(edges, focal, yaw, pitch, roll, sigma, step) {
 export function straighten(edges, guess, focal, wide = 14) {
   if (edges.length < 300) return null;
   const DEG = PI / 180, lenses = focal ? [focal] : [0.36, 0.42, 0.5, 0.6, 0.7, 0.8, 0.95, 1.15]; let best = null;
-  const step = max(1, (edges.length / 1800) | 0);
-  for (const f of lenses) for (let a = -wide; a <= wide; a += 2) for (let b = -wide; b <= wide; b += 2) for (let c = -6; c <= 6; c += 2) {
-    const s = agreement(edges, f, guess.yaw + a * DEG, b * DEG, c * DEG, 0.05, step) - (a * a + b * b * 0.5 + c * c) * 1e-4;
-    if (!best || s > best.s) best = { s, p: [guess.yaw + a * DEG, b * DEG, c * DEG, log(f)] };
-  }
+  const step = max(1, (edges.length / 1800) | 0), flat = new Float64Array(edges.length * 4); edges.forEach((e, i) => flat.set(e, i * 4));
+  // First with wide steps, then closer around the places that look best.
+  const tries = [], seen = new Set(), look = (f, a, b, c) => { const key = `${f} ${a} ${b} ${c}`; if (seen.has(key) || max(abs(a), abs(b)) > wide || abs(c) > 6) return; seen.add(key); tries.push({ f, a, b, c, s: agreement(flat, f, guess.yaw + a * DEG, b * DEG, c * DEG, 0.05, step) - (a * a + b * b * 0.5 + c * c) * 1e-4 }); };
+  for (const f of lenses) for (let a = -wide; a <= wide; a += 4) for (let b = -wide; b <= wide; b += 4) for (let c = -6; c <= 6; c += 4) look(f, a, b, c);
+  const good = tries.sort((x, y) => y.s - x.s), close = lenses.flatMap((f) => good.filter((t) => t.f === f).slice(0, focal ? 12 : 4));
+  for (const { f, a, b, c } of close) for (const i of [-2, 0, 2]) for (const j of [-2, 0, 2]) for (const k of [-2, 0, 2]) look(f, a + i, b + j, c + k);
+  { const { s, f, a, b, c } = tries.reduce((x, y) => (y.s > x.s ? y : x)); best = { s, p: [guess.yaw + a * DEG, b * DEG, c * DEG, log(f)] }; }
   for (const [sigma, size] of [[0.035, 1], [0.02, 0.5], [0.014, 0.2], [0.014, 0.08]]) {
-    let p = best.p, s = agreement(edges, exp(p[3]), p[0], p[1], p[2], sigma, 1);
+    let p = best.p, s = agreement(flat, exp(p[3]), p[0], p[1], p[2], sigma, 1);
     for (let round = 0, moved = true; moved && round < 12; round++) {
       moved = false;
       for (let i = 0; i < (focal ? 3 : 4); i++) for (const d of [-1, 1]) {
-        const q = [...p]; q[i] += d * size * (i === 3 ? 0.02 : DEG); const t = agreement(edges, exp(q[3]), q[0], q[1], q[2], sigma, 1); if (t > s) { p = q; s = t; moved = true; }
+        const q = [...p]; q[i] += d * size * (i === 3 ? 0.02 : DEG); const t = agreement(flat, exp(q[3]), q[0], q[1], q[2], sigma, 1); if (t > s) { p = q; s = t; moved = true; }
       }
     }
     best = { s, p };
@@ -73,13 +78,15 @@ export function straighten(edges, guess, focal, wide = 14) {
 /** For each of the room's three directions: how far (in photo widths) every place of the photo is from an edge that runs that way. */
 export function edgeMaps(edges, { yaw, pitch, roll, focal, aspect }, W = 360) {
   const { f, r, u } = basis(yaw, pitch, roll), H = round(W / aspect), axes = [0, 1, 2].map((i) => [r[i] * focal, -u[i] * focal, f[i]]);
+  // How far every edge is from running along each of the three.
+  const offs = edges.map(([x, y, dx, dy]) => axes.map(([p, q, z]) => { const tx = p - z * x, ty = q - z * y; return abs(tx * dy - ty * dx) / Math.sqrt(tx * tx + ty * ty); }));
   return axes.map(([a, b, c], k) => {
     const d = new Float32Array(W * H).fill(1e3), count = new Uint8Array(W * H);
-    for (const [x, y, dx, dy] of edges) {
-      const off = axes.map(([p, q, z]) => { const tx = p - z * x, ty = q - z * y; return abs(tx * dy - ty * dx) / hypot(tx, ty); }); if (off[k] > 0.03 || off.some((o) => o < off[k])) continue;
+    for (let e = 0; e < edges.length; e++) {
+      const [x, y] = edges[e], off = offs[e]; if (off[k] > 0.03 || off[0] < off[k] || off[1] < off[k] || off[2] < off[k]) continue;
       const X = min(W - 1, ((x + 0.5) * W) | 0), Y = min(H - 1, max(0, (y * W + H / 2) | 0)); count[Y * W + X]++;
       // One stray pixel is not a line: look for company along the direction.
-      const tx = a - c * x, ty = b - c * y, n = hypot(tx, ty) || 1; for (const s of [-3, -2, -1, 1, 2, 3]) { const p = round(X + (tx / n) * s), q = round(Y + (ty / n) * s); if (p >= 0 && q >= 0 && p < W && q < H) count[q * W + p]++; }
+      const tx = a - c * x, ty = b - c * y, n = Math.sqrt(tx * tx + ty * ty) || 1; for (let s = -3; s <= 3; s++) { if (!s) continue; const p = round(X + (tx / n) * s), q = round(Y + (ty / n) * s); if (p >= 0 && q >= 0 && p < W && q < H) count[q * W + p]++; }
     }
     for (let i = 0; i < d.length; i++) if (count[i] >= 3) d[i] = 0;
     const pull = (i, j, s) => { if (d[j] + s < d[i]) d[i] = d[j] + s; };

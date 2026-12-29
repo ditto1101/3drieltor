@@ -6,16 +6,15 @@ export function levenbergMarquardt(residuals, start, { iterations = 80, step = 1
   let lambda = 1e-2;
   for (let it = 0; it < iterations; it++) {
     const n = p.length;
-    const J = p.map((v, j) => {
-      const q = [...p];
-      q[j] = v + step;
-      const rj = residuals(q);
-      return rj.map((x, i) => (x - r[i]) / step);
-    });
     // With many cameras most numbers touch only a few of the errors: zeros are left out.
-    const rows = J.map((row) => { const at = []; for (let i = 0; i < row.length; i++) if (row[i]) at.push(i); return at; });
+    const rows = [], J = p.map((v, j) => {
+      const q = [...p]; q[j] = v + step;
+      const rj = residuals(q), row = new Float64Array(r.length), at = new Int32Array(r.length); let k = 0;
+      for (let i = 0; i < row.length; i++) { const d = (rj[i] - r[i]) / step; if (d) { row[i] = d; at[k++] = i; } }
+      rows.push(at.subarray(0, k)); return row;
+    });
     const A = J.map(() => new Array(n));
-    for (let a = 0; a < n; a++) for (let b = a; b < n; b++) { const at = rows[a].length < rows[b].length ? rows[a] : rows[b], x = J[a], y = J[b]; let s = 0; for (const i of at) s += x[i] * y[i]; A[a][b] = A[b][a] = s; }
+    for (let a = 0; a < n; a++) for (let b = a; b < n; b++) { const at = rows[a].length < rows[b].length ? rows[a] : rows[b], x = J[a], y = J[b]; let s = 0; for (let k = 0; k < at.length; k++) { const i = at[k]; s += x[i] * y[i]; } A[a][b] = A[b][a] = s; }
     const g = J.map((row) => -dot(row, r));
     let improved = false;
     for (let tries = 0; tries < 8; tries++) {

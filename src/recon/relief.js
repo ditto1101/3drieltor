@@ -2,6 +2,13 @@
 import { insideRoom } from './room.js';
 import { sample } from './depth.js';
 
+// Smooth on a surface, but never halfway between two of them: such a point would hang in the air at the edge.
+function crisp(map, u, v, wrap) {
+  const { w, h, data } = map, x = u * w - 0.5, y = v * h - 0.5, x0 = Math.floor(x), y0 = Math.min(h - 1, Math.max(0, Math.floor(y))), y1 = Math.min(h - 1, y0 + 1), X = (a) => (wrap ? (a + w) % w : Math.min(w - 1, Math.max(0, a))), a = data[y0 * w + X(x0)], b = data[y0 * w + X(x0 + 1)], c = data[y1 * w + X(x0)], d = data[y1 * w + X(x0 + 1)];
+  if (Math.max(a, b, c, d) < Math.min(a, b, c, d) * 1.05) return sample(map, u, v, wrap);
+  return data[Math.min(h - 1, Math.max(0, (v * h) | 0)) * w + X((u * w) | 0)];
+}
+
 export function buildRelief(shot, dims, others = []) {
   const { view, ratio, image } = shot;
   const pano = view.type === 'panorama';
@@ -12,7 +19,7 @@ export function buildRelief(shot, dims, others = []) {
   for (let y = 0, i = 0; y < gh; y++) {
     for (let x = 0; x < gw; x++, i++) {
       const u = (x + 0.5) / gw, v = (y + 0.5) / gh;
-      const ray = view.ray(u, v), t = sample(far, u, v, pano); r[i] = t;
+      const ray = view.ray(u, v), t = crisp(far, u, v, pano); r[i] = t;
       for (let a = 0; a < 3; a++) P[i * 3 + a] = view.pos[a] + ray[a] * t;
       if (ratio.mask[Math.min(ratio.h - 1, (v * ratio.h) | 0) * ratio.w + Math.min(ratio.w - 1, (u * ratio.w) | 0)] && !betterSeen(P[i * 3], P[i * 3 + 1], P[i * 3 + 2])) keep[i] = 1;
     }
@@ -52,20 +59,19 @@ export function buildRelief(shot, dims, others = []) {
   }
   const mesh = dropSpecks({ positions: new Float32Array(pos), uvs: new Float32Array(tex), indices: new Uint32Array(tri) });
   smoothOutline(mesh, view);
-  return mesh;
+  return Object.assign(mesh, { grid: { gw, gh, r, keep } });
 }
 
 // The grid leaves a saw-tooth outline. Outline points slide along the photo, so colour stays true.
 function smoothOutline(mesh, view, rounds = 6) {
   const { indices, uvs, positions } = mesh, N = positions.length / 3;
-  const count = new Map();
-  for (let i = 0; i < indices.length; i += 3) for (let k = 0; k < 3; k++) {
-    const a = indices[i + k], b = indices[i + ((k + 1) % 3)], key = Math.min(a, b) * N + Math.max(a, b);
-    count.set(key, (count.get(key) ?? 0) + 1);
-  }
+  // An edge that only one triangle has is on the outline. Sorted, equal edges lie side by side.
+  const sides = new Float64Array(indices.length);
+  for (let i = 0; i < indices.length; i += 3) for (let k = 0; k < 3; k++) { const a = indices[i + k], b = indices[i + ((k + 1) % 3)]; sides[i + k] = Math.min(a, b) * N + Math.max(a, b); }
+  sides.sort();
   const near = new Map();
-  for (const [key, c] of count) {
-    if (c > 1) continue;
+  for (let i = 0; i < sides.length; i++) {
+    const key = sides[i]; if (key === sides[i + 1] || key === sides[i - 1]) continue;
     const a = Math.floor(key / N), b = key % N;
     (near.get(a) ?? near.set(a, []).get(a)).push(b); (near.get(b) ?? near.set(b, []).get(b)).push(a);
   }

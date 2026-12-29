@@ -1,6 +1,6 @@
 // Finds out where a room is not a plain box: steps, columns, niches, bays, an L-shape, cut-off corners. Starts from the
 // box and all cameras (align.js) and asks for every change of the floor outline: do the photos agree with it better?
-import { rayToRoom, lastHit, insideRoom, wallsOf } from './room.js';
+import { rayToRoom, raysToRoom, insideRoom, wallsOf } from './room.js';
 import { spread, flatten, bareDepth } from './align.js';
 import { basis } from './views.js';
 import { smoothstep } from './depth.js';
@@ -63,7 +63,7 @@ export function findShape(shots, views, box, maps = []) {
   for (const e of eyes) { const { f, r, u } = e.ax, F = e.v.focal, G = F * e.v.aspect; total += e.list.length; e.rays = new Float64Array(e.list.length * 3); e.list.forEach(([x, y], m) => { const a = (x - 0.5) / F, b = (0.5 - y) / G; for (let k = 0; k < 3; k++) e.rays[m * 3 + k] = f[k] + r[k] * a + u[k] * b; }); }
   // How much better the photos must agree for each change. A change concerns the few photos that look there, however many there are.
   const NEED = 0.007 * min(1, 4 / shots.length);
-  let now = shapeRoom(box, []);
+  let now = shapeRoom(box, []); const most = max(...eyes.map((e) => e.list.length)), far = new Float64Array(most), met = new Uint8Array(most);
   // Scale and tilt of every photo's depth, measured against the best room known so far.
   const measure = (r) => { for (const e of eyes) { const wall = bareDepth({ ...e.v, pos: [e.v.pos[0] + r.shift[0], e.v.pos[1], e.v.pos[2] + r.shift[1]] }, e.list, r), f = flatten(e.list, wall, 0.035)?.f; e.seen = f ? Float64Array.from(e.list, ([x, y, d]) => 1 / max(0.02, (d - f[1] * (x - 0.5) - f[2] * (y - 0.5) - f[3]) / f[0])) : null; e.wall = Float64Array.from(wall, (q) => 1 / q); } };
   // Is there an upright line in the photo where this corner of the room should be? null: not in sight.
@@ -78,10 +78,11 @@ export function findShape(shots, views, box, maps = []) {
    */
   function value(list, every = 1) {
     const r = shapeRoom(box, list); if (!r) return null; const walls = wallsOf(r); if (walls.some((e) => e.len < MIN_STEP)) return null;
-    let sum = 0; const tally = walls.map(() => [0, 0, 0, 0]), o = [0, 0, 0], d = [0, 0, 0], each = [];
+    let sum = 0; const tally = walls.map(() => [0, 0, 0, 0]), o = [0, 0, 0], each = [];
     for (const e of eyes) {
       const before = sum; let corners = 0; o[0] = e.v.pos[0] + r.shift[0]; o[1] = e.v.pos[1]; o[2] = e.v.pos[2] + r.shift[1]; if (!insideRoom(o[0], o[2], r)) return null; if (!e.seen) continue;
-      for (let m = 0; m < e.seen.length; m += every) { d[0] = e.rays[m * 3]; d[1] = e.rays[m * 3 + 1]; d[2] = e.rays[m * 3 + 2]; const t = rayToRoom(o, d, r), k = lastHit() - 2, y = o[1] + d[1] * t, a = agree(e.seen[m], t); sum += a * (k >= 0 && y > HIGH ? 1.7 : 0.7); if (k >= 0) { const q = tally[k], b = y > HIGH ? 0 : 2; q[b] += a; q[b + 1]++; } }
+      raysToRoom(o, e.rays, r, far, met, every);
+      for (let m = 0; m < e.seen.length; m += every) { const t = far[m], k = met[m] - 2, y = o[1] + e.rays[m * 3 + 1] * t, a = agree(e.seen[m], t); sum += a * (k >= 0 && y > HIGH ? 1.7 : 0.7); if (k >= 0) { const q = tally[k], b = y > HIGH ? 0 : 2; q[b] += a; q[b + 1]++; } }
       for (const c of walls) corners += (line(e, o, c.x, c.z, r) ?? 0) * e.list.length * 0.005;
       each.push((sum - before) * every); sum += corners / every;
     }

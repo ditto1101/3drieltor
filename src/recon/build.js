@@ -4,6 +4,7 @@ import { bakeSurfaces } from './bake.js';
 import { buildRelief, trimTexture, occupancy } from './relief.js';
 import { writeGlb, surfaceMesh } from './glb.js';
 import { surfacesOf } from './room.js';
+import { buildBehind } from './behind.js';
 import { simplify, ready } from './compact.js';
 
 /**
@@ -32,18 +33,19 @@ export async function buildRoom({ shots, dims, openings, estimateDepth, encodeJp
   await tick();
   // Photos that carry their own full camera are layered by the viewer (walk/layers.js); others are cut to fit each other here.
   const main = work.filter((s) => !s.extra), layered = main.length > 1 && work.every((s) => s.view.type === 'photo' && s.ratio);
-  const { surfaces, coverage } = bakeSurfaces(work, dims, layered);
+  const { surfaces, coverage, light } = bakeSurfaces(work, dims, layered);
   onStep('furniture', 0);
   await tick();
   const meshes = [];
   for (const name of names) meshes.push({ name, ...surfaceMesh(name, dims), jpeg: await encodeJpeg(surfaces[name].image, 0.82) });
-  const reliefs = [];
+  const reliefs = [], behind = []; // behind: what goes on where something nearer hides it
   for (const [i, s] of main.entries()) {
     if (!s.ratio) continue;
     const m = buildRelief(s, dims, layered ? [] : work);
     // A photo of a bare wall has no furniture, but the viewer still paints the walls with it: it comes along on one empty triangle.
     if (m.indices.length < 180) { if (layered) reliefs.push({ name: `furniture_${i}`, positions: new Float32Array(9).fill(0.01), uvs: new Float32Array(6), indices: new Uint32Array([0, 1, 2]), doubleSided: true, jpeg: await encodeJpeg(s.image, 0.8) }); continue; }
     const pano = s.view.type === 'panorama';
+    const b = buildBehind(s, m.grid, dims); if (b) behind.push({ name: `behind_${i}`, ...simplify(b, 0.02, 0.4), doubleSided: true, jpeg: await encodeJpeg(b.image, 0.75) });
     reliefs.push({ name: `furniture_${i}`, full: m, ...simplify(m), doubleSided: true, jpeg: await encodeJpeg(work.length > 1 ? s.image : trimTexture(s, pano ? 4096 : 2048), 0.8) });
   }
   onStep('packing', 0);
@@ -54,7 +56,7 @@ export async function buildRoom({ shots, dims, openings, estimateDepth, encodeJp
     shots: main.map(({ view: v }) => (v.type === 'photo' ? { type: v.type, pos: v.pos, yaw: v.yaw, pitch: v.pitch, roll: v.roll, focal: v.focal, aspect: v.aspect } : { type: v.type, pos: v.pos, yaw: v.yaw })),
     surfaces: Object.fromEntries(names.map((n) => [n, +surfaces[n].coverage.toFixed(3)])),
   };
-  return { glb: writeGlb({ meshes: [...meshes, ...reliefs], extras, dims }), extras, ratios: work.map((s) => s.ratio), surfaces, triangles: reliefs.map((r) => [(r.full ?? r).indices.length / 3, r.indices.length / 3]), textureBytes: [...meshes, ...reliefs].map((m) => m.jpeg.length) };
+  return { glb: writeGlb({ meshes: [...meshes, ...reliefs, ...behind], extras, dims }), extras, light, ratios: work.map((s) => s.ratio), surfaces, triangles: reliefs.map((r) => [(r.full ?? r).indices.length / 3, r.indices.length / 3]), textureBytes: [...meshes, ...reliefs].map((m) => m.jpeg.length) };
 }
 
 const tick = () => new Promise((r) => setTimeout(r));

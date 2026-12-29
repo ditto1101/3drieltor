@@ -1,6 +1,7 @@
 // Projects the photos onto the inner surfaces of the room.
 import { surfacesOf, surface, pointOn, rayToRoom, insideRoom, outlineOf } from './room.js';
 import { sample, sampleColor } from './depth.js';
+import { broadLight, lookAt, oneLight, developed } from './light.js';
 
 export function textureSize(f, maxPpm = 380, maxSide = 2048) {
   const ppm = Math.min(maxPpm, maxSide / Math.max(f.sw, f.sh));
@@ -55,8 +56,8 @@ export function bakeSurfaces(shots, dims, rough = false) {
     mask: s.ratio && { w: s.ratio.w, h: s.ratio.h, data: grownMask(s.ratio, s.view.type === 'panorama', rough ? Math.round(s.ratio.w / 55) : 4) }, // a filling may keep a wide berth of furniture and its shadow
     tight: rough && s.ratio ? { w: s.ratio.w, h: s.ratio.h, data: grownMask(s.ratio, false) } : null,
   }));
-  const gains = matchExposure(views, dims);
-  views.forEach((s, i) => { if (gains[i].some((g) => Math.abs(g - 1) > 0.01)) s.image = shots[i].image = developed(s.image, gains[i]); });
+  const { light, broad } = matchLight(views, dims);
+  views.forEach((s, i) => { s.image = shots[i].image = developed(s.image, light[i], broad[i]); });
   const result = {};
   for (const name of SURFACES) {
     const f = surface(name, dims);
@@ -105,7 +106,7 @@ export function bakeSurfaces(shots, dims, rough = false) {
     paint(result[n].image, average((beside.length ? beside : known.filter((k) => k !== 'floor')).map((k) => result[k].image)));
   }
   const area = SURFACES.reduce((s, n) => s + result[n].area, 0);
-  return { surfaces: result, gains, coverage: SURFACES.reduce((s, n) => s + result[n].coverage * result[n].area, 0) / area };
+  return { surfaces: result, light, coverage: SURFACES.reduce((s, n) => s + result[n].coverage * result[n].area, 0) / area };
 }
 
 function average(images) {
@@ -115,17 +116,9 @@ function average(images) {
 }
 function paint(im, c) { for (let i = 0; i < im.data.length; i += 4) for (let k = 0; k < 3; k++) im.data[i + k] = c[k]; }
 
-// Phones expose every shot differently. Compare photos where they see the same spot and even them out. A plain factor would
-// burn the windows out, so brightness moves along a curve that keeps black black and white white: factor g near black, 1 / g near white.
-// That is `bend` 1, the way phones do it. A plain camera only multiplies: `bend` 0. The photos themselves show which it is.
-const tone = (v, bend) => { const x = Math.min(0.985, Math.max(0.015, v / 255)); return Math.log(x / (1 - bend * x)); };
-export const curve = (g, bend = 1) => { const t = new Float32Array(256); for (let i = 0; i < 256; i++) t[i] = Math.min(255, (g * i) / (1 + bend * (g - 1) * (i / 255))); return t; };
-// Near black and near white a tiny difference is a huge step on that curve, so mid tones say most.
-const sure = (c) => { const x = (c[0] + c[1] + c[2]) / 765; return (4 * x * (1 - x)) ** 2; };
-function matchExposure(views, dims) {
-  const n = views.length, same = views.map(() => [1, 1, 1]);
-  if (n < 2) return same;
-  let pairs = []; const uv = [0, 0, 0];
+// The same spots of the room as the photos show them, to bring all photos to one light (light.js).
+function matchLight(views, dims) {
+  const broad = views.map((s) => broadLight(s.image)), pairs = [], uv = [0, 0, 0]; if (views.length < 2) return { light: oneLight([], views.length), broad };
   for (const name of surfacesOf(dims)) {
     const f = surface(name, dims), flat = name === 'floor' || name === 'ceiling'; if (!flat && f.sw < 0.4) continue;
     for (let a = 0.03; a < 1; a += 0.045) for (let b = 0.03; b < 1; b += 0.045) {
@@ -133,43 +126,12 @@ function matchExposure(views, dims) {
       views.forEach((s, i) => {
         if (!s.view.project(p[0], p[1], p[2], uv) || !inSight(s.view, p, dims)) return;
         if (s.mask && sample(s.mask, uv[0], uv[1], s.wrap) > 0) return;
-        // A small neighbourhood, because photos do not agree to the pixel.
-        const c = [0, 0, 0], q = [0, 0, 0]; for (const [dx, dy] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) { sampleColor(s.image, Math.min(1, Math.max(0, uv[0] + dx * 0.004)), Math.min(1, Math.max(0, uv[1] + dy * 0.006)), s.wrap, q); for (let k = 0; k < 3; k++) c[k] += q[k] / 5; }
-        if (Math.max(...c) > 7 && Math.min(...c) < 246) seen.push([i, c, sure(c)]);
+        const c = lookAt(s.image, broad[i], uv[0], uv[1], s.wrap); if (c) seen.push([i, c]);
       });
       for (let i = 0; i < seen.length; i++) for (let j = i + 1; j < seen.length; j++) pairs.push([seen[i], seen[j]]);
     }
   }
-  if (pairs.length < 12) return same;
-  if (pairs.length > 9000) { const k = pairs.length / 9000; pairs = Array.from({ length: 9000 }, (_, i) => pairs[Math.floor(i * k)]); }
-  const solve = (value, limit) => {
-    const g = new Array(n).fill(0);
-    for (const loose of [2, 1, 0.5]) for (let it = 0; it < 40; it++) {
-      const num = new Array(n).fill(0), den = new Array(n).fill(pairs.length * 0.01 + 1);
-      for (const [[i, ci, si], [j, cj, sj]] of pairs) {
-        const a = value(ci), b = value(cj), e = a + g[i] - (b + g[j]), w = Math.min(si, sj) / (1 + (e / loose) ** 2) ** 2;
-        num[i] += w * (b + g[j] - a); den[i] += w; num[j] += w * (a + g[i] - b); den[j] += w;
-      }
-      for (let i = 0; i < n; i++) g[i] = num[i] / den[i];
-    }
-    return g.map((v) => Math.min(limit, Math.max(-limit, v)));
-  };
-  let best = null;
-  for (const bend of [1, 0.75, 0.4, 0]) {
-    const mean = (c) => (tone(c[0], bend) + tone(c[1], bend) + tone(c[2], bend)) / 3, light = solve(mean, 1.7), gains = views.map(() => Object.assign([1, 1, 1], { bend }));
-    for (let k = 0; k < 3; k++) solve((c) => tone(c[k], bend) - mean(c), 0.3).forEach((v, i) => { gains[i][k] = Math.exp(light[i] + v); });
-    // How different the same spot still looks in two photos.
-    const maps = gains.map((g) => g.map((v) => curve(v, bend))); let off = 0;
-    for (const [[i, a], [j, b]] of pairs) for (let k = 0; k < 3; k++) { const x = maps[i][k][Math.round(a[k])], y = maps[j][k][Math.round(b[k])], e = (x - y) / (x + y + 30); off += (e * e) / (e * e + 0.004); }
-    if (!best || off < best.off * 0.97) best = { off, gains };
-  }
-  return best.gains;
-}
-// The photo as it will be shown.
-export function developed(image, gain) {
-  const t = gain.map((g) => curve(g, gain.bend)), { w, h, data } = image, out = new Uint8ClampedArray(data.length);
-  for (let i = 0; i < data.length; i += 4) { out[i] = t[0][data[i]]; out[i + 1] = t[1][data[i + 1]]; out[i + 2] = t[2][data[i + 2]]; out[i + 3] = 255; }
-  return { w, h, data: out };
+  return { light: oneLight(pairs, views.length), broad };
 }
 
 /**

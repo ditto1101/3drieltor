@@ -30,9 +30,8 @@ export function perspectiveView({ pos, yaw, pitch, roll = 0, focal, aspect }) {
     },
     ray(s, t) {
       const a = (s - 0.5) / focal, b = (0.5 - t) / (focal * aspect);
-      const d = [0, 1, 2].map((i) => f[i] + r[i] * a + u[i] * b);
-      const n = hypot(...d);
-      return d.map((v) => v / n);
+      const x = f[0] + r[0] * a + u[0] * b, y = f[1] + r[1] * a + u[1] * b, z = f[2] + r[2] * a + u[2] * b, n = Math.sqrt(x * x + y * y + z * z);
+      return [x / n, y / n, z / n];
     },
     pixelsPerRadian: (width) => focal * width,
   };

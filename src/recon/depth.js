@@ -155,27 +155,31 @@ export function photoRatio(view, { w, h, depth }, dims) {
     const ray = view.ray((x + 0.5) / w, (y + 0.5) / h), t = rayToRoom(view.pos, ray, dims), k = lastHit(), e = walls[k - 2];
     bare[i] = 1 / (t * dot(ray, ax)); dist[i] = t; surfaceOf[i] = k; slant[i] = Math.abs(e ? ray[0] * e.nx + ray[2] * e.nz : ray[1]);
   }
-  // Robust straight fit of 1/depth. In front of a wall is furniture and counts little; behind it is impossible and counts more.
+  // Robust straight fit of 1/depth: `row(i, r, k)` writes the numbers of pixel i to r from place k. In front of a wall is
+  // furniture and counts little; behind it is impossible and counts more.
   const fit = (at, row, size, hold, sigmas, first) => {
-    const weight = new Float64Array(at.length).fill(1); let f = first ?? null;
+    const n = at.length, weight = new Float64Array(n).fill(1), rows = new Float64Array(n * size), D = new Float64Array(n), M = Array.from({ length: size }, () => new Array(size)), b = new Array(size); let f = first ?? null;
+    for (let m = 0; m < n; m++) { row(at[m], rows, m * size); D[m] = 1 / depth[at[m]]; }
+    const under = (g, k) => { let s = 0; for (let c = 0; c < size; c++) s += g[c] * rows[k + c]; return s; };
     for (const sigma of sigmas) {
-      if (f) for (const [m, i] of at.entries()) { const e = 1 / depth[i] / Math.max(1e-9, dot(f, row(i))) - 1; weight[m] = 1 / (1 + (e / (e > 0 ? sigma : sigma * 1.8)) ** 2) ** 2; }
-      const M = Array.from({ length: size }, () => new Array(size).fill(0)), b = new Array(size).fill(0);
-      const add = (r, d, k) => { for (let c = 0; c < size; c++) { b[c] += r[c] * d * k; for (let e = 0; e < size; e++) M[c][e] += r[c] * r[e] * k; } };
-      for (const [m, i] of at.entries()) { const d = 1 / depth[i], r = row(i); add(r, d, weight[m] / (d * d)); if (first && m % 5 === 0) { const g = dot(first, r); add(r, g, hold / (g * g)); } }
+      if (f) for (let m = 0; m < n; m++) { const e = D[m] / Math.max(1e-9, under(f, m * size)) - 1, q = 1 + (e / (e > 0 ? sigma : sigma * 1.8)) ** 2; weight[m] = 1 / (q * q); }
+      for (const r of M) r.fill(0); b.fill(0);
+      const add = (m, d, k) => { for (let c = 0, o = m * size; c < size; c++) { const v = rows[o + c] * k; b[c] += v * d; for (let e = c; e < size; e++) M[c][e] += v * rows[o + e]; } };
+      for (let m = 0; m < n; m++) { add(m, D[m], weight[m] / (D[m] * D[m])); if (first && m % 5 === 0) { const g = under(first, m * size); add(m, g, hold / (g * g)); } }
+      for (let c = 1; c < size; c++) for (let e = 0; e < c; e++) M[c][e] = M[e][c];
       const g = solveLinear(M, b); if (!g) break; f = g;
     }
-    return { f, share: weight.reduce((s, x) => s + x, 0) / (weight.length || 1) };
+    return { f, share: weight.reduce((s, x) => s + x, 0) / (n || 1) };
   };
   const px = (i) => (i % w) / w - 0.5, py = (i) => ((i / w) | 0) / h - 0.5, some = (is, step) => { const l = []; for (let i = 0; i < n; i += step) if (depth[i] > 0 && is(i)) l.push(i); return l; };
-  const whole = fit(some(() => true, 7), (i) => [bare[i], px(i), py(i), 1], 4, 0, [1, 0.2, 0.12, 0.08, 0.05, 0.035, 0.03, 0.03]); if (!whole.f || !(whole.f[0] > 0)) return null;
+  const whole = fit(some(() => true, 7), (i, r, k) => { r[k] = bare[i]; r[k + 1] = px(i); r[k + 2] = py(i); r[k + 3] = 1; }, 4, 0, [1, 0.2, 0.12, 0.08, 0.05, 0.035, 0.03, 0.03]); if (!whole.f || !(whole.f[0] > 0)) return null;
   const model = (i) => Math.max(1e-9, whole.f[0] * bare[i] + whole.f[1] * px(i) + whole.f[2] * py(i) + whole.f[3]), shift = new Float32Array(n).fill(1);
   for (let k = 0; k < walls.length + 2; k++) {
     const at = some((i) => surfaceOf[i] === k, 5); if (at.length < n / 5 / 150) continue;
     // Where the whole-photo fit puts this surface, as a flat function; then pulled onto what is really there.
-    const row = (i) => [px(i), py(i), 1], M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], b = [0, 0, 0]; for (const i of at) { const r = row(i), d = model(i); for (let c = 0; c < 3; c++) { b[c] += r[c] * d; for (let e = 0; e < 3; e++) M[c][e] += r[c] * r[e]; } }
+    const row = (i, r, k) => { r[k] = px(i); r[k + 1] = py(i); r[k + 2] = 1; }, M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], b = [0, 0, 0], r = [0, 0, 1]; for (const i of at) { const d = model(i); row(i, r, 0); for (let c = 0; c < 3; c++) { b[c] += r[c] * d; for (let e = 0; e < 3; e++) M[c][e] += r[c] * r[e]; } }
     const first = solveLinear(M, b), f = first && fit(at, row, 3, 0.06, [0.12, 0.08, 0.05, 0.03, 0.025, 0.025], first).f; if (!f) continue;
-    for (let i = 0; i < n; i++) if (surfaceOf[i] === k) shift[i] = Math.min(1.3, Math.max(0.77, dot(f, row(i)) / model(i)));
+    for (let i = 0; i < n; i++) if (surfaceOf[i] === k) shift[i] = Math.min(1.3, Math.max(0.77, (f[0] * px(i) + f[1] * py(i) + f[2]) / model(i)));
   }
   // Things that stand before two surfaces at once must not break where those meet: for them the shift changes gradually.
   const soft = blur(blur(shift, w, h, Math.round(w / 40)), w, h, Math.round(w / 40)), off = new Float32Array(n);
@@ -297,12 +301,12 @@ function sharpen({ w, h, data }, wrap) {
   }
 }
 
+// The least or greatest value within R steps, across and then down. Windows are doubled: 1, 2, 4 ... wide, and the last two overlap.
 function slidingExtreme(src, w, h, R, wrap, pick) {
-  const n = w * h, tmp = Float32Array.from(src), least = pick === Math.min;
-  // dst[i] and src[i + by] for i from a up to b, in one direction: a plain loop that runs fast.
-  const both = (dst, from, a, b, by) => { if (least) { for (let i = a; i < b; i++) if (from[i + by] < dst[i]) dst[i] = from[i + by]; } else for (let i = a; i < b; i++) if (from[i + by] > dst[i]) dst[i] = from[i + by]; };
-  for (let y = 0; y < h; y++) for (let d = -R, a = y * w; d <= R; d++) { both(tmp, src, a + Math.max(0, -d), a + w - Math.max(0, d), d); if (wrap && d) d < 0 ? both(tmp, src, a, a - d, d + w) : both(tmp, src, a + w - d, a + w, d - w); }
-  const out = tmp.slice(); for (let d = -R; d <= R; d++) both(out, tmp, Math.max(0, -d) * w, n - Math.max(0, d) * w, d * w);
+  const least = pick === Math.min, size = 2 * R + 1, line = new Float32Array(Math.max(w, h) + 2 * R), out = new Float32Array(w * h);
+  const run = (n) => { let d = 1; const go = (by, end) => { if (least) { for (let i = 0; i < end; i++) if (line[i + by] < line[i]) line[i] = line[i + by]; } else for (let i = 0; i < end; i++) if (line[i + by] > line[i]) line[i] = line[i + by]; }; for (; d * 2 <= size; d *= 2) go(d, n + 2 * R - 2 * d + 1); if (size > d) go(size - d, n); };
+  for (let y = 0; y < h; y++) { const o = y * w; for (let x = -R; x < w + R; x++) line[x + R] = src[o + (wrap ? (x + w) % w : x < 0 ? 0 : x < w ? x : w - 1)]; run(w); for (let x = 0; x < w; x++) out[o + x] = line[x]; }
+  for (let x = 0; x < w; x++) { for (let y = -R; y < h + R; y++) line[y + R] = out[(y < 0 ? 0 : y < h ? y : h - 1) * w + x]; run(h); for (let y = 0; y < h; y++) out[y * w + x] = line[y]; }
   return out;
 }
 

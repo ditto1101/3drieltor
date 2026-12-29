@@ -22,7 +22,7 @@ export class Layers {
     const shots = (this.shots = info.shots), n = (this.n = shots.length); this.dims = info.dims;
     this.rays = shots.map((s) => basis(s.yaw, s.pitch, s.roll));
     const all = []; group.traverse((o) => { if (o.isMesh) all.push(o); });
-    const pieces = shots.map((_, k) => all.find((o) => o.name === `furniture_${k}`)), photos = pieces.map((p) => p?.material.map), walls = all.filter((o) => !o.name.startsWith('furniture'));
+    const pieces = shots.map((_, k) => all.find((o) => o.name === `furniture_${k}`)), photos = pieces.map((p) => p?.material.map), walls = all.filter((o) => !/^(furniture|behind)/.test(o.name)), backs = shots.map((_, k) => all.find((o) => o.name === `behind_${k}`));
     this.over = Array.from({ length: n * n }, () => 0); // over[k * n + j]: how much photo k covers photo j, 0..1
     this.goal = [...this.over]; this.order = null;
     const shared = { over: { value: this.over } };
@@ -80,17 +80,19 @@ export class Layers {
       col=(col+texture2D(map,vUv).rgb*bare)/(sum+bare);gl_FragColor=vec4(col,1.);
       #include <colorspace_fragment>
       }` }));
-    pieces.forEach((o, j) => o && wear(o, new ShaderMaterial({ side: DoubleSide, vertexShader: withBody, uniforms: { ...shared, plan: { value: this.plans[j] }, from: { value: new Vector3(...shots[j].pos) }, wide: { value: 0 } }, fragmentShader: `${head}precision highp sampler2D;uniform sampler2D plan;uniform vec3 from;flat varying float id;varying vec3 side;
+    // What goes on behind the things of a photo belongs to the nearest of them, and comes and goes with it.
+    backs.forEach((o, j) => o && follow(o, pieces[j]));
+    [...pieces, ...backs].forEach((o, i) => { const j = i % n, own = i < n ? `photo${j}` : 'map'; if (o) wear(o, new ShaderMaterial({ side: DoubleSide, vertexShader: withBody, uniforms: { ...shared, plan: { value: this.plans[j] }, from: { value: new Vector3(...shots[j].pos) }, wide: { value: 0 }, ...(i >= n && { map: { value: o.material.map } }) }, fragmentShader: `${head}${i < n ? '' : 'uniform sampler2D map;'}precision highp sampler2D;uniform sampler2D plan;uniform vec3 from;flat varying float id;varying vec3 side;
       float say(int k){return texelFetch(plan,ivec2(k,int(id+.5)),0).r;}
       void main(){float hide=1.-say(${n}),w;if(hide>=1.)discard;vec2 uv,s;
       ${each((k) => (k === j ? '' : `w=say(${k});if(w>0.){s=seen(toPhoto${k},${k},uv);hide=max(hide,s.x*w);}`))}
       // What the photo saw almost edge-on is a few pixels drawn out into streaks when you look at it straight.
       vec3 g=normalize(side),a=normalize(at-from),b=normalize(at-cameraPosition);if(abs(dot(g,b))>${STRETCH}*max(.02,abs(dot(g,a))))discard;
       if(hide>.02+.96*grain())discard;
-      gl_FragColor=vec4(texture2D(photo${j},vUv).rgb,1.);
+      gl_FragColor=vec4(texture2D(${own},vUv).rgb,1.);
       #include <colorspace_fragment>
-      }` })));
-    this.pieces = pieces.filter(Boolean);
+      }` })); });
+    this.pieces = [...pieces, ...backs].filter(Boolean);
   }
 
   // How well each photo can stand in for this view: it should see the same places, from nearly the same side.
@@ -168,6 +170,17 @@ function bodies(geometry, matrix) {
   }
   geometry.setAttribute('body', new BufferAttribute(own, 1)); const face = faces(geometry, matrix); geometry.setAttribute('face', new BufferAttribute(face, 3));
   return list.map(({ all }) => { const mean = [0, 0, 0]; for (const i of all) for (let c = 0; c < 3; c++) mean[c] += at[i * 3 + c] / all.length; const every = Math.ceil(all.length / 60), some = all.filter((_, i) => i % every === 0); return { at: mean, points: some.map((i) => [at[i * 3], at[i * 3 + 1], at[i * 3 + 2]]), faces: some.map((i) => [face[i * 3], face[i * 3 + 1], face[i * 3 + 2]]) }; });
+}
+// Gives every point of `back` the thing that the nearest point of `front` belongs to.
+function follow(back, front) {
+  const SIZE = 0.12, p = new Vector3(), bins = new Map(), key = (x, y, z) => ((x + 512) * 1024 + y + 512) * 1024 + z + 512, { position, body } = front.geometry.attributes, at = new Float32Array(position.count * 3);
+  for (let i = 0; i < position.count; i++) { p.fromBufferAttribute(position, i).applyMatrix4(front.matrixWorld).toArray(at, i * 3); const k = key(Math.floor(p.x / SIZE), Math.floor(p.y / SIZE), Math.floor(p.z / SIZE)); (bins.get(k) ?? bins.set(k, []).get(k)).push(i); }
+  const g = back.geometry, count = g.attributes.position.count, own = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    p.fromBufferAttribute(g.attributes.position, i).applyMatrix4(back.matrixWorld); const c = [p.x, p.y, p.z].map((v) => Math.floor(v / SIZE)); let best = Infinity;
+    for (let R = 0; R < 6 && best > ((R - 1) * SIZE) ** 2; R++) for (let a = -R; a <= R; a++) for (let b = -R; b <= R; b++) for (let d = -R; d <= R; d++) { if (Math.max(Math.abs(a), Math.abs(b), Math.abs(d)) !== R) continue; for (const j of bins.get(key(c[0] + a, c[1] + b, c[2] + d)) ?? []) { const far = (at[j * 3] - p.x) ** 2 + (at[j * 3 + 1] - p.y) ** 2 + (at[j * 3 + 2] - p.z) ** 2; if (far < best) { best = far; own[i] = body.array[j]; } } }
+  }
+  g.setAttribute('body', new BufferAttribute(own, 1)); g.setAttribute('face', new BufferAttribute(faces(g, back.matrixWorld), 3));
 }
 // Which way the surface faces around every point, calmed over its neighbours: depth from a photo is never quite smooth.
 function faces(geometry, matrix) {

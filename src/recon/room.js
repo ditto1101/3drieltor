@@ -55,6 +55,22 @@ export function rayToRoom(o, d, dims) {
   return t;
 }
 
+/** The same for many rays from one point (`rays`: three numbers each), written out because it runs for every room that is tried. */
+export function raysToRoom(o, rays, dims, out, met = null, every = 1) {
+  const walls = wallsOf(dims), n = walls.length, shaped = !!dims.outline, W = new Float64Array(n * 7), up = dims.h - o[1], down = -o[1];
+  for (let i = 0; i < n; i++) { const e = walls[i], j = i * 7, q = 1 / (e.len * e.len); W[j] = e.nx; W[j + 1] = e.nz; W[j + 2] = (e.x - o[0]) * e.nx + (e.z - o[2]) * e.nz; W[j + 3] = ((o[0] - e.x) * e.dx + (o[2] - e.z) * e.dz) * q; W[j + 4] = e.dx * q; W[j + 5] = e.dz * q; }
+  for (let m = 0; m * 3 < rays.length; m += every) {
+    const dx = rays[m * 3], dy = rays[m * 3 + 1], dz = rays[m * 3 + 2]; let t = dy > 1e-9 ? up / dy : dy < -1e-9 ? down / dy : Infinity, h = dy > 0 ? 1 : 0;
+    for (let i = 0, j = 0; i < n; i++, j += 7) {
+      const into = dx * W[j] + dz * W[j + 1]; if (into > -1e-9) continue; const k = W[j + 2] / into; if (k >= t || k < 0) continue;
+      if (shaped) { const s = W[j + 3] + (dx * W[j + 4] + dz * W[j + 5]) * k; if (s < -1e-6 || s > 1 + 1e-6) continue; }
+      t = k; h = 2 + i;
+    }
+    out[m] = t; if (met) met[m] = h;
+  }
+  return out;
+}
+
 export function insideRoom(x, z, dims) {
   if (!dims.outline) return x >= 0 && z >= 0 && x <= dims.w && z <= dims.l;
   let inside = false; const p = dims.outline;

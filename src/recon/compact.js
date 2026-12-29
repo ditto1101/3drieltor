@@ -3,9 +3,9 @@ import { MeshoptSimplifier, MeshoptEncoder } from 'meshoptimizer';
 
 export const ready = Promise.all([MeshoptSimplifier.ready, MeshoptEncoder.ready]);
 
-export function simplify({ positions, uvs, indices }, error = 0.006) {
-  // UV weight keeps the photo from sliding over the surface while triangles are merged.
-  const [idx] = MeshoptSimplifier.simplifyWithAttributes(indices, positions, 3, uvs, 2, [2, 2], null, 3 * 400, error, ['ErrorAbsolute']);
+export function simplify({ positions, uvs, indices }, error = 0.006, hold = 2) {
+  // UV weight (`hold`) keeps the photo from sliding over the surface while triangles are merged.
+  const [idx] = MeshoptSimplifier.simplifyWithAttributes(indices, positions, 3, uvs, 2, [hold, hold], null, Math.min(3 * 400, indices.length), error, ['ErrorAbsolute']);
   const [remap, count] = MeshoptEncoder.reorderMesh(idx, true, true);
   const p = new Float32Array(count * 3), t = new Float32Array(count * 2);
   for (let i = 0; i < remap.length; i++) {

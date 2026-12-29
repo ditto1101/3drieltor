@@ -3,18 +3,18 @@
 // the wall each photo looks at are projected back into that photo, ready for the owner to check.
 import { solveLinear, levenbergMarquardt } from './solve.js';
 import { perspectiveView, basis, solvePhoto } from './views.js';
-import { rayToRoom, wallCorners, wallsOf, insideRoom, WALLS } from './room.js';
+import { rayToRoom, raysToRoom, wallCorners, wallsOf, insideRoom, WALLS } from './room.js';
 import { edgeMaps } from './edges.js';
 
 const { hypot, abs, atan2, cos, sin, PI, round, floor, max, min } = Math;
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const unit = (v) => { const n = hypot(...v) || 1; return v.map((x) => x / n); };
+const less = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], unit = (v) => { const n = hypot(v[0], v[1], v[2]) || 1; return [v[0] / n, v[1] / n, v[2] / n]; };
 
 // One photo as the network sees it: depth map, 3x3 lens matrix, 3x4 world-to-camera matrix (y points down).
 function camera({ w, h, k, e }) {
   const R = [[e[0], e[1], e[2]], [e[4], e[5], e[6]], [e[8], e[9], e[10]]], T = [e[3], e[7], e[11]];
-  const back = (c) => { const d = [c[0] - T[0], c[1] - T[1], c[2] - T[2]]; return [0, 1, 2].map((i) => R[0][i] * d[0] + R[1][i] * d[1] + R[2][i] * d[2]); };
+  const back = ([x, y, z]) => { x -= T[0]; y -= T[1]; z -= T[2]; return [R[0][0] * x + R[1][0] * y + R[2][0] * z, R[0][1] * x + R[1][1] * y + R[2][1] * z, R[0][2] * x + R[1][2] * y + R[2][2] * z]; };
   return {
     forward: R[2], up: R[1].map((v) => -v), centre: back([0, 0, 0]),
     at: (x, y, z) => back([((x + 0.5 - k[2]) / k[0]) * z, ((y + 0.5 - k[5]) / k[4]) * z, z]),
@@ -28,7 +28,7 @@ function surfels(shot, cam, step) {
   for (let y = R + 1; y < h - R - 1; y += step) for (let x = R + 1; x < w - R - 1; x += step) {
     const z = depth[y * w + x], l = depth[y * w + x - R], r = depth[y * w + x + R], t = depth[(y - R) * w + x], b = depth[(y + R) * w + x];
     if (!(z > 0) || max(l, r, t, b) / min(l, r, t, b) > 1.12) continue;
-    const p = cam.at(x, y, z), n = unit(cross([0, 1, 2].map((i) => cam.at(x, y + R, b)[i] - cam.at(x, y - R, t)[i]), [0, 1, 2].map((i) => cam.at(x + R, y, r)[i] - cam.at(x - R, y, l)[i])));
+    const p = cam.at(x, y, z), n = unit(cross(less(cam.at(x, y + R, b), cam.at(x, y - R, t)), less(cam.at(x + R, y, r), cam.at(x - R, y, l))));
     const see = unit([0, 1, 2].map((i) => cam.centre[i] - p[i])), facing = dot(n, see), N = facing < 0 ? n.map((v) => -v) : n;
     out.push({ p, n: N, a: (z * z) / max(0.15, abs(facing)) });
   }
@@ -68,13 +68,13 @@ function wallAt(list, size) {
  * its crease with another one is the line on which both functions agree.
  */
 function creases(shot, cam, axes, planes, look, size) {
-  const { w, h, depth } = shot, step = max(2, round(w / 220));
+  const { w, h, depth } = shot, step = max(2, round(w / 220)), spots = []; // [place in the photo, 1 / depth, place in space, which way it faces]
+  for (let y = step; y < h - step; y += step) for (let x = step; x < w - step; x += step) {
+    const z = depth[y * w + x], q = cam.at(x, y, z), a = cam.at(x, y + 2, depth[min(h - 1, y + 2) * w + x]), b = cam.at(x + 2, y, depth[y * w + min(w - 1, x + 2)]); for (let k = 0; k < 3; k++) { a[k] -= q[k]; b[k] -= q[k]; }
+    spots.push([x / w - 0.5, y / h - 0.5, 1 / z, q, unit(cross(a, b))]);
+  }
   const fit = (i) => {
-    const A = axes[i]; let list = [];
-    for (let y = step; y < h - step; y += step) for (let x = step; x < w - step; x += step) {
-      const z = depth[y * w + x], q = cam.at(x, y, z), n = unit(cross([0, 1, 2].map((k) => cam.at(x, y + 2, depth[min(h - 1, y + 2) * w + x])[k] - q[k]), [0, 1, 2].map((k) => cam.at(x + 2, y, depth[y * w + min(w - 1, x + 2)])[k] - q[k])));
-      if (abs(dot(n, A)) > 0.86 && abs(dot(q, A) - planes[i].at) < size * 0.1) list.push([x / w - 0.5, y / h - 0.5, 1 / z, dot(q, A)]);
-    }
+    const A = axes[i]; let list = []; for (const [x, y, d, q, n] of spots) if (abs(dot(n, A)) > 0.86 && abs(dot(q, A) - planes[i].at) < size * 0.1) list.push([x, y, d]);
     if (list.length < 40) return null;
     const all = list; let f = null;
     for (const lim of [0.12, 0.06, 0.035, 0.02, 0.02, 0.02]) {
@@ -138,27 +138,34 @@ export function spread(s, NX = 40) {
   const mid = list.map((q) => q[2]).sort((a, b) => a - b)[list.length >> 1]; for (const q of list) q[2] /= mid; list.unit = mid; return list;
 }
 
+// The points as plain numbers: [u - 0.5, v - 0.5, 1 / depth] one after the other.
+const flats = new WeakMap(), flatOf = (list) => { let p = flats.get(list); if (!p) { p = new Float64Array(list.length * 3); list.forEach(([u, v, d], m) => { p[m * 3] = u - 0.5; p[m * 3 + 1] = v - 0.5; p[m * 3 + 2] = d; }); flats.set(list, p); } return p; };
+
 /**
  * How the network's 1/depth differs from the bare room `wall` (1/depth of the walls at the same points), after the best
  * scale and tilt. Furniture is nearer than the walls and stops counting. `keep`: weights from before, for one plain step.
  */
 export function flatten(list, wall, sigma, keep = null) {
-  const n = list.length, weights = keep ?? new Float64Array(n).fill(1), hold = n * TILT; let f = null;
+  const n = list.length, p = flatOf(list), weights = keep ?? new Float64Array(n).fill(1), hold = n * TILT, near = 1 / sigma ** 2, far = near / 1.8 ** 2; let f = null;
   for (let it = 0; it < (keep ? 1 : 6); it++) {
-    const M = Array.from({ length: 4 }, () => [0, 0, 0, 0]), b = [0, 0, 0, 0], r = [0, 0, 0, 1];
-    for (let m = 0; m < n; m++) { const q = list[m], d = q[2], k = weights[m] / (d * d); r[0] = wall[m]; r[1] = q[0] - 0.5; r[2] = q[1] - 0.5; for (let c = 0; c < 4; c++) { b[c] += r[c] * d * k; for (let e = c; e < 4; e++) M[c][e] += r[c] * r[e] * k; } }
-    for (let c = 1; c < 4; c++) { M[c][c] += hold; for (let e = 0; e < c; e++) M[c][e] = M[e][c]; }
-    f = solveLinear(M, b); if (!f || !(f[0] > 0)) return null;
-    if (!keep) for (let m = 0; m < n; m++) { const q = list[m], e = q[2] / max(1e-6, f[0] * wall[m] + f[1] * (q[0] - 0.5) + f[2] * (q[1] - 0.5) + f[3]) - 1, s = e > 0 ? sigma : sigma * 1.8; weights[m] = 1 / (1 + (e / s) ** 2) ** 2; }
+    let ww = 0, wx = 0, wy = 0, w1 = 0, xx = 0, xy = 0, x1 = 0, yy = 0, y1 = 0, one = 0, bw = 0, bx = 0, by = 0, b1 = 0;
+    for (let m = 0, j = 0; m < n; m++, j += 3) {
+      const x = p[j], y = p[j + 1], d = p[j + 2], w = wall[m], k = weights[m] / (d * d), kw = k * w, kx = k * x, ky = k * y;
+      ww += kw * w; wx += kw * x; wy += kw * y; w1 += kw; xx += kx * x; xy += kx * y; x1 += kx; yy += ky * y; y1 += ky; one += k; bw += kw * d; bx += kx * d; by += ky * d; b1 += k * d;
+    }
+    f = solveLinear([[ww, wx, wy, w1], [wx, xx + hold, xy, x1], [wy, xy, yy + hold, y1], [w1, x1, y1, one + hold]], [bw, bx, by, b1]); if (!f || !(f[0] > 0)) return null;
+    if (!keep) for (let m = 0, j = 0, [a, b, c, g] = f; m < n; m++, j += 3) { const e = p[j + 2] / max(1e-6, a * wall[m] + b * p[j] + c * p[j + 1] + g) - 1, s = e > 0 ? near : far, q = 1 + e * e * s; weights[m] = 1 / (q * q); }
   }
   return { f, weights };
 }
 
 // 1 / depth of the bare room at the points of `list`.
+let rays = new Float64Array(0);
 export function bareDepth(v, list, D, out = new Float64Array(list.length)) {
-  const { f, r, u } = basis(v.yaw, v.pitch, v.roll), d = [0, 0, 0], F = v.focal, G = v.focal * v.aspect;
+  const { f, r, u } = basis(v.yaw, v.pitch, v.roll), n = list.length, p = flatOf(list), F = v.focal, G = v.focal * v.aspect, [f0, f1, f2] = f, [r0, r1, r2] = r, [u0, u1, u2] = u; if (rays.length !== n * 3) rays = new Float64Array(n * 3);
   // Along this direction one step is one metre of depth, so the distance along it is the depth.
-  for (let m = 0; m < list.length; m++) { const a = (list[m][0] - 0.5) / F, b = (0.5 - list[m][1]) / G; for (let i = 0; i < 3; i++) d[i] = f[i] + r[i] * a + u[i] * b; out[m] = 1 / rayToRoom(v.pos, d, D); }
+  for (let j = 0; j < rays.length; j += 3) { const a = p[j] / F, b = -p[j + 1] / G; rays[j] = f0 + r0 * a + u0 * b; rays[j + 1] = f1 + r1 * a + u1 * b; rays[j + 2] = f2 + r2 * a + u2 * b; }
+  raysToRoom(v.pos, rays, D, out); for (let m = 0; m < n; m++) out[m] = 1 / out[m];
   return out;
 }
 

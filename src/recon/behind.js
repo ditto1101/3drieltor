@@ -1,11 +1,11 @@
 // What stands behind something else. A photo sees a desk with a laptop on it, and where the laptop is there is no desk: walk
-// one step to the side and the desk has a hole. Where a surface is seen on both sides of the thing in front of it, it
-// goes on behind it, as flat as it was and in its own colours. That is a guess, but the right one nearly every time.
+// one step to the side and the desk has a hole. Where a level surface is seen on both sides of the thing in
+// front of it, it goes on behind it, as flat as it was and in its own colours. That is a guess, but the right one nearly every time.
 import { solveLinear } from './solve.js';
 import { rayToRoom } from './room.js';
 import { basis } from './views.js';
 
-const JUMP = 1.08, SAME = 1.045, REACH = 0.2, LOOK = 7; // reach: how far behind a thing, in photo widths; look: in grid steps
+const JUMP = 1.08, SAME = 1.045, REACH = 0.2, LOOK = 7, ALIKE = 130, LEVEL = 0.85; // reach: how far behind a thing, in photo widths; look: in grid steps; alike: how far apart the colours of both ends may be, 0 to 441; level: 1 is exactly level
 
 /**
  * grid: { gw, gh, r: distance at every point, keep: is it furniture }. Returns { positions, uvs, indices, image } or null.
@@ -27,7 +27,12 @@ export function buildBehind({ view, image }, { gw, gh, r, keep }, dims) {
     }
     const f = many > 40 && seen > 8 && solveLinear([[xx + many * 0.5, xy, sx], [xy, yy + many * 0.5, sy], [sx, sy, many]], [xd, yd, sd]); if (!f) return null;
     let err = 0; for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const j = y * gw + x; if (keep[j] && r[j] <= hi && r[j] >= lo) err += (f[0] * (x - X) + f[1] * (y - Y) + f[2] - inv[j]) ** 2; }
-    return Math.sqrt(err / many) / inv[i] > 0.012 ? null : [f[0], f[1], f[2]]; // a crumpled thing says nothing about what it does out of sight
+    return Math.sqrt(err / many) / inv[i] > 0.012 || !level(i, f) ? null : [f[0], f[1], f[2]]; // a crumpled thing says nothing about what it does out of sight
+  }
+  // Does it lie level, like the top of a table? Upright things end where you see them end: a guess behind those is wrong as often as right.
+  function level(i, f) {
+    const x = i % gw, y = (i / gw) | 0, a = x < gw - 6 ? 5 : -5, b = y < gh - 6 ? 5 : -5, at = (j, v) => { const t = 1 / (Math.max(1e-6, v) * lean[j]); return [rays[j * 3] * t, rays[j * 3 + 1] * t, rays[j * 3 + 2] * t]; }, o = at(i, f[2]), p = at(i + a, f[2] + f[0] * a), q = at(i + b * gw, f[2] + f[1] * b);
+    const u = p.map((v, k) => v - o[k]), w = q.map((v, k) => v - o[k]), n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]; return Math.abs(n[1]) > LEVEL * Math.hypot(...n);
   }
   const tints = new Map(), some = [0, 1, 2].map(() => new Uint8Array((2 * LOOK + 1) ** 2)), tint = (i) => {
     let c = tints.get(i); if (c) return c; const X = i % gw, Y = (i / gw) | 0, lo = r[i] / SAME, hi = r[i] * SAME; let m = 0;
@@ -46,7 +51,7 @@ export function buildBehind({ view, image }, { gw, gh, r, keep }, dims) {
         if (d < 0.955) { if (v < inv[s] * 0.55 || !keep[i]) break; continue; } if (d > 1.03 + (0.04 * steps) / reach || !keep[i]) break; if (steps > 2 && (g = same(f, X, Y, i))) break;
       }
       if (!g) continue; const x = Math.round(X + a * (steps + LOOK)), y = Math.round(Y + b * (steps + LOOK)), on = x >= 0 && y >= 0 && x < gw && y < gh && same(f, X, Y, y * gw + x), c0 = tint(s), c1 = tint(on ? y * gw + x : Math.round(Y + b * steps) * gw + Math.round(X + a * steps)); // its colour a little further on, clear of what stands there
-      const unlike = Math.hypot(c0[0] - c1[0], c0[1] - c1[1], c0[2] - c1[2]); const trust = 1 / (steps * steps * (1 + (unlike / 45) ** 2) ** 2); // wood on one side and paper on the other: a pair that matches says more
+      const unlike = Math.hypot(c0[0] - c1[0], c0[1] - c1[1], c0[2] - c1[2]); if (unlike > ALIKE) continue; const trust = 1 / (steps * steps); // wood on one side and paper on the other: those are two things
       for (let q = 1; q < steps; q++) {
         const i = Math.round(Y + b * q) * gw + Math.round(X + a * q), t = q / steps, v = f[2] * (1 - t) + g[2] * t; if (v > inv[i] * 0.985) continue; const w = trust;
         // Two surfaces may be hidden here. The nearer one hides the other.

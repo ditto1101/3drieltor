@@ -30,9 +30,14 @@ test('a table goes on behind the box that stands on it, flat and in its own colo
   assert.ok(area > 0.15, `area ${area}`); for (let i = 0; i < n; i++) assert.ok(m.positions[i * 3] > 0.75 && m.positions[i * 3] < 4.25);
 });
 
-test('where nothing hides anything, nothing is made up', () => { assert.equal(buildBehind(...look(false), dims), null); });
+test('where nothing hides anything, nothing is made up', () => { assert.ok(buildBehind(...look(false), dims) === null); });
 
 test('a surface too small to be simplified goes into the file as it is', async () => {
   await ready; const m = simplify({ positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), uvs: new Float32Array([0, 0, 1, 0, 0, 1]), indices: new Uint32Array([0, 1, 2]) });
   assert.equal(m.indices.length, 3); assert.equal(m.positions.length, 9);
+});
+
+test('upright things end where they are seen to end', () => {
+  // The same picture turned on its side: what was a table top is now a wall of a cupboard.
+  const [shot, grid] = look(true); assert.ok(buildBehind({ ...shot, view: perspectiveView({ pos: [2.5, 1.35, 2.5], yaw: 0, pitch: 0.75, roll: 0, focal: 0.8, aspect: gw / gh }) }, grid, { w: 9, l: 9, h: 9 }) === null);
 });

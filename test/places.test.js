@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { CITIES, PLACES, POPULAR, REGIONS, districtsOf, cityOf, wordsFor, fold, search, exact, pointOf, kmBetween } from '../src/shared/places.js';
 import { districtAt, outlines, boxOf } from '../src/shared/borders.js';
-import { checkHome, modernHome } from '../src/shared/rules.js';
+import { checkHome, digitsLeft, modernHome } from '../src/shared/rules.js';
 
 const options = PLACES.map((p) => ({ id: p.key, find: wordsFor(p), area: Object.values(REGIONS[p.region]).map(fold) })), first = (q) => search(options, q)[0]?.id;
 const parts = districtsOf('Tashkent').map((d) => ({ id: d.key, find: wordsFor(d) }));
@@ -48,4 +48,10 @@ test('homes and drafts saved before the lists keep working', () => {
   assert.deepEqual([modernHome({ city: 'Tashkent', district: 'Test quarter', bedrooms: 0 })].map((h) => [h.district, h.near, h.roomCount]), [['', 'Test quarter', 2]]);
   assert.equal(modernHome({ city: 'Samarkand', district: 'Old town', bedrooms: '' }).near, 'Old town'); assert.equal(modernHome(now), now); assert.equal(modernHome(null), null);
   assert.equal(pointOf(now).exact, false); assert.ok(kmBetween(pointOf(now), { lat: 41.36, lon: 69.3 }) < 3);
+});
+
+test('a phone number has at least nine digits of its own', () => {
+  for (const [phone, left] of [['', 9], ['90 123 45', 2], ['901234567', 0], ['+998 90 123 45 67', 0], ['998901234567', 0], ['+998 90 123 45 6', 1], ['+998', 9], ['998901234', 0], ['+7 701 123 45 67', 0]]) assert.equal(digitsLeft(phone), left, phone);
+  for (const phone of ['1234567', '12345678', '+998 90 123 45', '+998 90 123 45 6', 'call me: 901234567', '1234567890123456']) assert.deepEqual(wrong({ phone }), ['phone'], phone);
+  for (const phone of ['901234567', '+998901234567', '(90) 123-45-67', '+7 701 123 45 67']) assert.deepEqual(wrong({ phone }), [], phone);
 });

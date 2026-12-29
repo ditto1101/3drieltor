@@ -40,6 +40,12 @@ export function modernHome(h) {
   };
 }
 
+/** How many digits a phone number still needs: nine of its own, and the code of Uzbekistan does not count as part of them. */
+export function digitsLeft(phone) {
+  const d = String(phone ?? '').replace(/\D/g, ''), coded = d.startsWith('998') && (d.length > 9 || String(phone).trim().startsWith('+'));
+  return Math.max(0, 9 - (coded ? d.length - 3 : d.length));
+}
+
 export function checkHome(input) {
   const f = {}, i = input ?? {};
   const v = {
@@ -59,7 +65,7 @@ export function checkHome(input) {
   }
   if (!KINDS.includes(v.kind)) f.kind = 'Choose a flat or a house.';
   if (v.about.length < 30 || v.about.length > 2000) f.about = 'Describe the home in 30 to 2000 characters.';
-  if (!/^\+?[\d\s()-]{7,20}$/.test(v.phone) || v.phone.replace(/\D/g, '').length < 7) f.phone = 'Enter a phone number, for example +998 90 123 45 67.';
+  if (!/^\+?[\d\s()-]{9,24}$/.test(v.phone) || digitsLeft(v.phone) > 0 || v.phone.replace(/\D/g, '').length > 15) f.phone = 'Enter the whole number, at least 9 digits: +998 90 123 45 67.';
   if (!within(v.price, 10, 100000)) f.price = 'Enter the monthly rent in US dollars.';
   if (!ROOM_COUNTS.includes(v.roomCount)) f.roomCount = 'Choose how many rooms, from 2 to 10.';
   if (!within(v.area, 8, 5000)) f.area = 'Enter the area in square metres, 8 or more.';

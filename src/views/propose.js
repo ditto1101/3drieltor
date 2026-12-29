@@ -3,7 +3,7 @@ import '../styles/propose.css';
 import '../combo.js';
 import { html, render, nothing, t, icon, field, go, metres, src, toast, confirmBox, money, place, roomsText, floorText, kindName, amenityName, cityName, districtName, cityOptions, districtOptions, calm } from '../ui.js';
 import { api, DEMO } from '../data/api.js';
-import { AMENITIES, KINDS, LIMITS, ROOM_COUNTS, checkHome, modernHome } from '../shared/rules.js';
+import { AMENITIES, KINDS, LIMITS, ROOM_COUNTS, checkHome, digitsLeft, modernHome } from '../shared/rules.js';
 import { PLACES, POPULAR, cityOf, districtOf, districtsOf, kmBetween } from '../shared/places.js';
 import { districtAt } from '../shared/borders.js';
 import { canScan } from '../scan/can.js';
@@ -106,7 +106,7 @@ export async function mount(root, { args: [id], session }) {
     if (name === 'roomCount') { change({ roomCount: +value }); return; }
     if (name === 'price' || name === 'area' || name === 'floors') value = el.value = digits(value);
     if (name === 'floor') value = el.value = value.replace(/[^\d-]|(?!^)-/g, '');
-    if (name === 'phone' && el.selectionStart === value.length && e.inputType !== 'deleteContentBackward' && digits(value).startsWith('998')) value = el.value = tidyPhone(value);
+    if (name === 'phone' && el.selectionStart === value.length && e.inputType !== 'deleteContentBackward' && digits(value).startsWith('998') && (value.trim().startsWith('+') || digits(value).length > 9)) value = el.value = tidyPhone(value);
     change({ [name]: type === 'checkbox' ? checked : value });
   };
   const left = (e) => { const { name, value } = e.target; if (!name) return; if (name === 'phone' && value.trim()) change({ phone: tidyPhone(value) }); if (value !== '' || touched.has(name)) touched.add(name); draw(); };
@@ -178,7 +178,7 @@ export async function mount(root, { args: [id], session }) {
         <div class="with-idea">${f('title', t('Title'), { maxlength: 80, placeholder: t('Bright two-room flat near the park'), hint: v.title ? t('{n} of 80 characters', { n: v.title.length }) : '' })}
           ${idea().length >= 8 && v.title !== idea() && (v.roomCount || v.city) ? html`<button type="button" class="idea" @click=${() => { touched.add('title'); change({ title: idea() }); }}>${icon('idea')}<span>${t('Use')}: <b>${idea()}</b></span></button>` : nothing}</div>
         ${f('about', t('Description'), { rows: 6, maxlength: 2000, hint: length && length < 30 ? t('{n} more characters', { n: 30 - length }) : t('What is nearby, what stays in the home, when it is free.') })}
-        <div class="pair">${f('phone', t('Phone number'), { type: 'tel', inputmode: 'tel', autocomplete: 'tel', placeholder: '+998 90 123 45 67', hint: t('Shown only to people who signed in.') })}</div>`)}
+        <div class="pair">${f('phone', t('Phone number'), { type: 'tel', inputmode: 'tel', autocomplete: 'tel', placeholder: '+998 90 123 45 67', hint: v.phone.trim() && digitsLeft(v.phone) ? t('{n} more digits', { n: digitsLeft(v.phone) }) : t('Shown only to people who signed in.') })}</div>`)}
       </div>
 
       <aside class="side"><div class="stick">
